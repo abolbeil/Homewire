@@ -1,0 +1,467 @@
+//! The viewer window. Draws only when something changed.
+
+use std::collections::HashSet;
+use std::num::NonZeroU32;
+use std::rc::Rc;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, Result};
+use homewire_proto::wire::{Button, CursorShape};
+use tokio::sync::mpsc::UnboundedSender;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{CursorGrabMode, CustomCursor, Fullscreen, Window, WindowId};
+
+use crate::hud::{self, Panel};
+use crate::keys::scancode;
+use crate::shared::{Command, Shared, Wake};
+
+pub struct ViewOptions {
+    pub fullscreen: bool,
+    pub hud: bool,
+    pub title: String,
+}
+
+type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
+
+struct View {
+    s: Arc<Shared>,
+    cmd: UnboundedSender<Command>,
+    opt: ViewOptions,
+    window: Option<Rc<Window>>,
+    surface: Option<Surface>,
+    size: (u32, u32),
+    resized: Option<Instant>,
+    hud: bool,
+    hud_panel: Panel,
+    hud_drawn: Option<Instant>,
+    banner: Option<Panel>,
+    relative: bool,
+    focused: bool,
+    grab_keys: bool,
+    down: HashSet<KeyCode>,
+    /// Keys whose press was a viewer shortcut; their release stays here too.
+    eaten: HashSet<KeyCode>,
+    cursor_version: u64,
+    cursor_shape: Option<Arc<CursorShape>>,
+    wheel: (f64, f64),
+    pic: (u32, u32),
+    error: Option<anyhow::Error>,
+}
+
+/// Runs the window until it is closed. Must be called on the main thread.
+pub fn run(s: Arc<Shared>, cmd: UnboundedSender<Command>, opt: ViewOptions) -> Result<()> {
+    let el = EventLoop::<Wake>::with_user_event().build()?;
+    let proxy = el.create_proxy();
+    s.on_wake(Box::new(move |w| {
+        let _ = proxy.send_event(w);
+    }));
+    let mut v = View {
+        hud: opt.hud,
+        s,
+        cmd,
+        opt,
+        window: None,
+        surface: None,
+        size: (0, 0),
+        resized: None,
+        hud_panel: Panel::default(),
+        hud_drawn: None,
+        banner: None,
+        relative: false,
+        focused: false,
+        grab_keys: true,
+        down: HashSet::new(),
+        eaten: HashSet::new(),
+        cursor_version: 0,
+        cursor_shape: None,
+        wheel: (0.0, 0.0),
+        pic: (0, 0),
+        error: None,
+    };
+    #[cfg(windows)]
+    let _keys = crate::syskeys::SystemKeys::start(v.s.clone());
+    el.run_app(&mut v)?;
+    match v.error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+impl View {
+    fn create(&mut self, el: &ActiveEventLoop) -> Result<()> {
+        let mut a = Window::default_attributes()
+            .with_title(&self.opt.title)
+            .with_inner_size(LogicalSize::new(1280.0, 720.0));
+        if self.opt.fullscreen {
+            a = a.with_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
+        let w = Rc::new(el.create_window(a)?);
+        let ctx = softbuffer::Context::new(w.clone()).map_err(|e| anyhow!("{e}"))?;
+        self.surface = Some(Surface::new(&ctx, w.clone()).map_err(|e| anyhow!("{e}"))?);
+        let sz = w.inner_size();
+        self.window = Some(w);
+        self.resize(sz.width, sz.height);
+        Ok(())
+    }
+
+    fn resize(&mut self, w: u32, h: u32) {
+        self.size = (w, h);
+        self.s.set_viewport(w.min(16384) as u16, h.min(16384) as u16);
+        // The host is told once the user stops dragging the edge.
+        self.resized = Some(Instant::now());
+        self.redraw();
+    }
+
+    fn redraw(&self) {
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    /// Where the picture sits in the window: x, y, width, height.
+    fn area(&self) -> (u32, u32, u32, u32) {
+        let (w, h) = (self.pic.0.min(self.size.0), self.pic.1.min(self.size.1));
+        ((self.size.0 - w) / 2, (self.size.1 - h) / 2, w, h)
+    }
+
+    fn draw(&mut self) -> Result<()> {
+        let (w, h) = self.size;
+        let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) else {
+            return Ok(()); // minimised
+        };
+        let new = self.s.frame_pending.swap(false, Relaxed);
+        let g = self.s.picture.lock();
+        if let Some(p) = g.as_ref() {
+            self.pic = (p.width, p.height);
+        }
+        let (ax, ay, aw, ah) = self.area();
+        let Some(surface) = self.surface.as_mut() else { return Ok(()) };
+        surface.resize(nw, nh).map_err(|e| anyhow!("{e}"))?;
+        let mut buf = surface.buffer_mut().map_err(|e| anyhow!("{e}"))?;
+        let (wu, hu) = (w as usize, h as usize);
+        match g.as_ref() {
+            Some(p) => {
+                let row = p.width as usize;
+                let (ax, ay, aw, ah) = (ax as usize, ay as usize, aw as usize, ah as usize);
+                buf[..ay * wu].fill(0);
+                buf[(ay + ah) * wu..].fill(0);
+                for y in 0..ah {
+                    let d = &mut buf[(ay + y) * wu..(ay + y + 1) * wu];
+                    d[..ax].fill(0);
+                    d[ax..ax + aw].copy_from_slice(&p.pixels[y * row..y * row + aw]);
+                    d[ax + aw..].fill(0);
+                }
+            }
+            None => buf.fill(0x101418),
+        }
+        drop(g);
+        if self.relative {
+            let c = self.s.cursor.lock();
+            if let (true, Some(sh)) = (c.visible, &c.shape) {
+                let x = i64::from(ax) + i64::from(c.x) * i64::from(aw) / 65535 - i64::from(sh.hot_x);
+                let y = i64::from(ay) + i64::from(c.y) * i64::from(ah) / 65535 - i64::from(sh.hot_y);
+                draw_cursor(&mut buf, wu, hu, sh, x, y);
+            }
+        }
+        if let Some(b) = &self.banner {
+            b.blend(&mut buf, wu, hu, wu.saturating_sub(b.width) / 2, hu.saturating_sub(b.height) / 2);
+        }
+        if self.hud {
+            self.hud_panel.blend(&mut buf, wu, hu, 8, 8);
+        }
+        if let Some(win) = &self.window {
+            win.pre_present_notify();
+        }
+        buf.present().map_err(|e| anyhow!("{e}"))?;
+        if new {
+            self.s.n.rendered.fetch_add(1, Relaxed);
+        }
+        Ok(())
+    }
+
+    fn update_text(&mut self) {
+        let due = self.hud_drawn.is_none_or(|t| t.elapsed() > Duration::from_millis(240));
+        let sample = self.s.sample.lock().clone();
+        let b = hud::banner(&sample.state, &sample.last_disconnect, *self.s.status.lock());
+        let had = self.banner.is_some();
+        self.banner = b.map(|l| Panel::render(&l));
+        let mut dirty = had || self.banner.is_some();
+        if self.hud && due {
+            self.hud_drawn = Some(Instant::now());
+            self.hud_panel = Panel::render(&hud::lines(&sample, &self.s.events));
+            dirty = true;
+        }
+        if dirty {
+            self.redraw();
+        }
+    }
+
+    fn update_cursor(&mut self, el: &ActiveEventLoop) {
+        let (version, shape, visible) = {
+            let c = self.s.cursor.lock();
+            (c.shape_version, c.shape.clone(), c.visible)
+        };
+        let Some(w) = &self.window else { return };
+        if self.relative {
+            w.request_redraw(); // drawn into the picture instead
+            return;
+        }
+        w.set_cursor_visible(visible);
+        if version != self.cursor_version {
+            self.cursor_version = version;
+            self.cursor_shape = shape;
+            if let Some(c) = &self.cursor_shape {
+                if let Ok(src) = CustomCursor::from_rgba(c.rgba.clone(), c.width, c.height, c.hot_x, c.hot_y) {
+                    w.set_cursor(el.create_custom_cursor(src));
+                }
+            }
+        }
+    }
+
+    fn set_relative(&mut self, on: bool) {
+        let Some(w) = &self.window else { return };
+        if on {
+            let ok = w
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| w.set_cursor_grab(CursorGrabMode::Confined));
+            if let Err(e) = ok {
+                self.s.events.push("input", format!("cannot capture the mouse: {e}"));
+                return;
+            }
+        } else {
+            let _ = w.set_cursor_grab(CursorGrabMode::None);
+        }
+        w.set_cursor_visible(!on);
+        self.relative = on;
+        self.s.events.push("input", if on { "mouse captured" } else { "mouse released" });
+        self.redraw();
+    }
+
+    fn send(&self, c: Command) {
+        let _ = self.cmd.send(c);
+    }
+
+    /// Ctrl+Alt+Shift+letter controls the viewer itself.
+    fn shortcut(&mut self, k: KeyCode) -> bool {
+        use KeyCode as K;
+        let held = |a, b| self.down.contains(&a) || self.down.contains(&b);
+        if !(held(K::ControlLeft, K::ControlRight) && held(K::AltLeft, K::AltRight) && held(K::ShiftLeft, K::ShiftRight)) {
+            return false;
+        }
+        let digit = match k {
+            K::Digit1 => Some(0),
+            K::Digit2 => Some(1),
+            K::Digit3 => Some(2),
+            K::Digit4 => Some(3),
+            K::Digit5 => Some(4),
+            K::Digit6 => Some(5),
+            _ => None,
+        };
+        // The modifiers were already forwarded; let go of them on the host.
+        self.s.input.release_all();
+        if let Some(d) = digit {
+            self.send(Command::LockTier(Some(d)));
+            return true;
+        }
+        match k {
+            K::KeyQ => self.send(Command::Quit(true)),
+            K::KeyH => {
+                self.hud = !self.hud;
+                self.hud_drawn = None;
+                self.update_text();
+                self.redraw();
+            }
+            K::KeyF => {
+                if let Some(w) = &self.window {
+                    let on = w.fullscreen().is_some();
+                    w.set_fullscreen((!on).then_some(Fullscreen::Borderless(None)));
+                }
+            }
+            K::KeyM => self.set_relative(!self.relative),
+            K::KeyC => self.send(Command::ToggleClipboard),
+            K::KeyN => self.send(Command::NextMonitor),
+            K::KeyK => self.send(Command::Keyframe),
+            K::KeyR => self.send(Command::Reconnect),
+            K::KeyG => {
+                self.grab_keys = !self.grab_keys;
+                self.s.events.push(
+                    "input",
+                    if self.grab_keys { "system keys go to the host" } else { "system keys stay here" },
+                );
+            }
+            K::Digit0 => self.send(Command::LockTier(None)),
+            _ => return false,
+        }
+        true
+    }
+
+    fn sync_syskeys(&self) {
+        #[cfg(windows)]
+        crate::syskeys::ACTIVE.store(self.focused && self.grab_keys, Relaxed);
+    }
+}
+
+fn draw_cursor(dst: &mut [u32], dw: usize, dh: usize, c: &CursorShape, x: i64, y: i64) {
+    let cw = usize::from(c.width);
+    for (i, p) in c.rgba.chunks_exact(4).enumerate() {
+        let (px, py) = (x + (i % cw) as i64, y + (i / cw) as i64);
+        if p[3] == 0 || px < 0 || py < 0 || px >= dw as i64 || py >= dh as i64 {
+            continue;
+        }
+        let d = &mut dst[py as usize * dw + px as usize];
+        let a = u32::from(p[3]);
+        let mix = |src: u8, shift: u32| {
+            let old = *d >> shift & 0xff;
+            ((u32::from(src) * a + old * (255 - a)) / 255) << shift
+        };
+        *d = mix(p[0], 16) | mix(p[1], 8) | mix(p[2], 0);
+    }
+}
+
+impl ApplicationHandler<Wake> for View {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.window.is_none() {
+            if let Err(e) = self.create(el) {
+                self.error = Some(e);
+                el.exit();
+            }
+        }
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, w: Wake) {
+        match w {
+            Wake::Frame => self.redraw(),
+            Wake::Cursor => self.update_cursor(el),
+            Wake::Hud => self.update_text(),
+            Wake::Quit => el.exit(),
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if let Some(t) = self.resized {
+            let due = t + Duration::from_millis(200);
+            if Instant::now() >= due {
+                self.resized = None;
+                self.send(Command::Viewport(self.size.0.min(16384) as u16, self.size.1.min(16384) as u16));
+            } else {
+                el.set_control_flow(ControlFlow::WaitUntil(due));
+                return;
+            }
+        }
+        el.set_control_flow(ControlFlow::Wait);
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, e: DeviceEvent) {
+        if let (DeviceEvent::MouseMotion { delta }, true, true) = (e, self.relative, self.focused) {
+            self.s.input.move_rel(delta.0.round() as i64, delta.1.round() as i64);
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
+        match e {
+            WindowEvent::CloseRequested => {
+                self.send(Command::Quit(false));
+                // The network side confirms with Wake::Quit; do not hang if it
+                // already ended.
+                if self.cmd.is_closed() {
+                    el.exit();
+                }
+            }
+            WindowEvent::Resized(s) => self.resize(s.width, s.height),
+            WindowEvent::RedrawRequested => {
+                if let Err(e) = self.draw() {
+                    self.error = Some(e.context("cannot draw into the window"));
+                    self.send(Command::Quit(false));
+                    el.exit();
+                }
+            }
+            WindowEvent::Focused(on) => {
+                self.focused = on;
+                self.down.clear();
+                self.eaten.clear();
+                self.sync_syskeys();
+                if !on {
+                    self.s.input.release_all();
+                    if self.relative {
+                        self.set_relative(false);
+                    }
+                }
+            }
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
+                let PhysicalKey::Code(k) = event.physical_key else { return };
+                if is_synthetic {
+                    return;
+                }
+                let down = event.state == ElementState::Pressed;
+                if down {
+                    self.down.insert(k);
+                    if self.eaten.contains(&k) {
+                        return; // auto-repeat of a shortcut
+                    }
+                    if !event.repeat && self.shortcut(k) {
+                        self.eaten.insert(k);
+                        self.sync_syskeys();
+                        return;
+                    }
+                } else {
+                    self.down.remove(&k);
+                    if self.eaten.remove(&k) {
+                        return;
+                    }
+                }
+                if let Some(s) = scancode(k) {
+                    self.s.input.key(s, down);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if self.relative {
+                    return;
+                }
+                let (ax, ay, aw, ah) = self.area();
+                if aw < 2 || ah < 2 {
+                    return;
+                }
+                let n = |v: f64, o: u32, len: u32| {
+                    ((v - f64::from(o)) / f64::from(len - 1) * 65535.0).round().clamp(0.0, 65535.0) as u16
+                };
+                self.s.input.move_abs(n(position.x, ax, aw), n(position.y, ay, ah));
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let b = match button {
+                    MouseButton::Left => Button::Left,
+                    MouseButton::Right => Button::Right,
+                    MouseButton::Middle => Button::Middle,
+                    MouseButton::Back => Button::X1,
+                    MouseButton::Forward => Button::X2,
+                    MouseButton::Other(_) => return,
+                };
+                self.s.input.button(b, state == ElementState::Pressed);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (x, y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (f64::from(x) * 120.0, f64::from(y) * 120.0),
+                    MouseScrollDelta::PixelDelta(p) => (p.x * 2.0, p.y * 2.0),
+                };
+                // Keep fractions, so slow touchpad scrolling is not lost.
+                self.wheel.0 += x;
+                self.wheel.1 += y;
+                let take = |v: &mut f64| {
+                    let t = v.trunc().clamp(-12000.0, 12000.0);
+                    *v -= t;
+                    t as i16
+                };
+                let (dx, dy) = (take(&mut self.wheel.0), take(&mut self.wheel.1));
+                if (dx, dy) != (0, 0) {
+                    self.s.input.wheel(dx, dy);
+                }
+            }
+            _ => {}
+        }
+    }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "homewire-netlab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "homewire_netlab"
+
+[[bin]]
+name = "hwnet"
+path = "src/main.rs"
+
+[dependencies]
+homewire-proto.workspace = true
+homewire-host.workspace = true
+homewire-client.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+parking_lot.workspace = true
+quinn.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

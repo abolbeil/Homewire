@@ -1,0 +1,77 @@
+//! What the portable server needs from an operating system.
+
+use std::time::Duration;
+
+use anyhow::Result;
+use homewire_proto::wire::{Button, CursorShape, DesktopStatus, Scan};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EncodeParams {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub kbps: u32,
+    pub key: bool,
+    pub capture_us: u64,
+}
+
+/// One encoded picture (Annex B H.264).
+pub struct Packet {
+    pub data: Vec<u8>,
+    pub key: bool,
+    pub width: u32,
+    pub height: u32,
+    pub capture_us: u64,
+}
+
+pub enum Acquire {
+    Changed,
+    Unchanged,
+    /// The desktop cannot be read now; the backend must be reopened.
+    Lost(DesktopStatus),
+}
+
+/// Capture plus encoder. Lives and dies on the pipeline thread, because the
+/// Windows objects behind it are bound to a thread.
+pub trait Backend {
+    fn capture_name(&self) -> String;
+    fn encoder_name(&self) -> String;
+    fn native_size(&self) -> (u32, u32);
+    /// Waits up to `timeout` for a new picture and keeps it.
+    fn acquire(&mut self, timeout: Duration) -> Result<Acquire>;
+    /// Encodes the most recently kept picture. May return nothing while a
+    /// hardware encoder fills its pipeline, or several packets afterwards.
+    fn encode(&mut self, p: &EncodeParams) -> Result<Vec<Packet>>;
+}
+
+pub trait Injector: Send {
+    fn move_abs(&mut self, x: u16, y: u16);
+    fn move_rel(&mut self, dx: i32, dy: i32);
+    fn button(&mut self, b: Button, down: bool);
+    fn wheel(&mut self, dx: i16, dy: i16);
+    fn key(&mut self, k: Scan, down: bool);
+}
+
+#[derive(Default)]
+pub struct CursorUpdate {
+    pub shape: Option<CursorShape>,
+    /// Position on the captured monitor (0..=65535) and visibility.
+    pub pos: Option<(u16, u16, bool)>,
+}
+
+pub trait CursorSource: Send {
+    fn poll(&mut self) -> CursorUpdate;
+}
+
+pub trait Platform: Send + Sync + 'static {
+    /// `skip_gpu` is set after the GPU path failed repeatedly.
+    fn open(&self, monitor: usize, skip_gpu: bool) -> Result<Box<dyn Backend>>;
+    /// True while the system shows a screen this process may not see.
+    fn hidden(&self) -> bool {
+        false
+    }
+    fn monitor_count(&self) -> usize;
+    fn injector(&self) -> Box<dyn Injector>;
+    fn cursor(&self) -> Box<dyn CursorSource>;
+    fn clipboard(&self) -> Option<Box<dyn homewire_proto::clip::Clip>>;
+}
