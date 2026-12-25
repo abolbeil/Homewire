@@ -16,7 +16,6 @@ path = "src/main.rs"
 homewire-proto.workspace = true
 anyhow.workspace = true
 clap.workspace = true
-fast_image_resize = "5"
 font8x8 = "0.3"
 openh264.workspace = true
 parking_lot.workspace = true

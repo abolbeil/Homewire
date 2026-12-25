@@ -2,7 +2,12 @@
 //!
 //! Two independent limits exist. The network limit shows up as queueing delay
 //! and skipped frames; the laptop's CPU limit shows up as decode time and
-//! decode queue. Either can push the tier down; both must be clear to go up.
+//! decode queue. Either can push quality down; both must be clear to go up.
+//!
+//! They need different cures. Fewer pixels save bandwidth but not CPU: the
+//! laptop has to enlarge the picture again, which measurably costs more than
+//! decoding the full size (`hwnet decode-bench`). So a slow network walks down
+//! the tiers, while a busy CPU only ever lowers the frame rate.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tier {
@@ -22,6 +27,9 @@ pub const TIERS: [Tier; 6] = [
     Tier { name: "50% 24fps", scale: 50, fps: 24, max_kbps: 4_000, min_kbps: 1_200 },
     Tier { name: "50% 12fps", scale: 50, fps: 12, max_kbps: 2_000, min_kbps: 400 },
 ];
+
+/// The first tiers differ only in frame rate.
+const FULL_SIZE_TIERS: u8 = 3;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -99,6 +107,8 @@ pub struct Abr {
     good: u32,
     hold: u32,
     since_up: u32,
+    /// Frame rate halved for the laptop's sake.
+    half_rate: bool,
 }
 
 const STEPS_PER_SEC: u32 = 4;
@@ -117,6 +127,7 @@ impl Abr {
             good: 0,
             hold: MIN_HOLD,
             since_up: u32::MAX,
+            half_rate: false,
         };
         a.kbps = a.cap() * 2 / 3;
         a
@@ -135,7 +146,11 @@ impl Abr {
         self.kbps
     }
     pub fn fps(&self) -> u32 {
-        TIERS[self.tier as usize].fps.min(self.limits.max_fps).max(1)
+        let f = TIERS[self.tier as usize].fps.min(self.limits.max_fps);
+        if self.half_rate { (f / 2).max(8) } else { f.max(1) }
+    }
+    pub fn label(&self) -> String {
+        format!("{}% {}fps", TIERS[self.tier as usize].scale, self.fps())
     }
 
     pub fn shape(&self) -> Shape {
@@ -148,6 +163,7 @@ impl Abr {
     pub fn set_lock(&mut self, lock: Option<u8>) -> Option<Shift> {
         self.lock = lock.map(|t| t.min(TIERS.len() as u8 - 1));
         let to = self.lock?;
+        self.half_rate = false;
         (to != self.tier).then(|| self.shift(to, "locked by the user"))
     }
 
@@ -192,29 +208,44 @@ impl Abr {
             return None;
         }
         let last = TIERS.len() as u8 - 1;
-        if self.tier < last && (self.bad_net >= 6 || self.bad_cpu >= 8) {
-            let reason = if self.bad_net >= 6 {
-                "network is slow"
-            } else {
-                "laptop CPU is busy"
-            };
+        let net = self.bad_net >= 6 && self.tier < last;
+        let cpu = self.bad_cpu >= 8 && (self.tier < FULL_SIZE_TIERS - 1 || !self.half_rate);
+        if net || cpu {
             // An upgrade that failed quickly makes the next try wait longer.
             self.hold = if self.since_up < MIN_HOLD * 2 {
                 (self.hold * 2).min(MAX_HOLD)
             } else {
                 MIN_HOLD
             };
-            return Some(self.shift(self.tier + 1, reason));
+            if net {
+                return Some(self.shift(self.tier + 1, "network is slow"));
+            }
+            if self.tier < FULL_SIZE_TIERS - 1 {
+                return Some(self.shift(self.tier + 1, "laptop CPU is busy"));
+            }
+            self.half_rate = true;
+            return Some(self.shift(self.tier, "laptop CPU is busy, frame rate halved"));
         }
-        if self.tier > 0 && self.good >= self.hold {
-            let (cur, up) = (TIERS[self.tier as usize], TIERS[self.tier as usize - 1]);
-            let pixels = (up.scale * up.scale) as f32 / (cur.scale * cur.scale) as f32;
-            let up_fps = up.fps.min(self.limits.max_fps);
-            let decode_share = i.decode_ms * pixels * up_fps as f32 / 1000.0;
-            let cpu_next = i.cpu * pixels * up_fps as f32 / self.fps() as f32;
-            if decode_share < 0.5 && cpu_next < 0.65 && queue_ms < 15.0 {
-                self.since_up = 0;
-                return Some(self.shift(self.tier - 1, "headroom available"));
+        if self.good >= self.hold && queue_ms < 15.0 {
+            // Would the laptop keep up after the step?
+            let fits = |fps: u32, pixels: f32| {
+                let more = pixels * fps as f32 / self.fps() as f32;
+                i.decode_ms * pixels * fps as f32 / 1000.0 < 0.5 && i.cpu * more < 0.65
+            };
+            let cur = TIERS[self.tier as usize];
+            if self.half_rate {
+                if fits(cur.fps.min(self.limits.max_fps), 1.0) {
+                    self.since_up = 0;
+                    self.half_rate = false;
+                    return Some(self.shift(self.tier, "headroom available"));
+                }
+            } else if self.tier > 0 {
+                let up = TIERS[self.tier as usize - 1];
+                let pixels = (up.scale * up.scale) as f32 / (cur.scale * cur.scale) as f32;
+                if fits(up.fps.min(self.limits.max_fps), pixels) {
+                    self.since_up = 0;
+                    return Some(self.shift(self.tier - 1, "headroom available"));
+                }
             }
         }
         None
@@ -260,11 +291,21 @@ mod tests {
     }
 
     #[test]
-    fn slow_cpu_lowers_tier_without_lowering_blame_on_network() {
+    fn a_busy_cpu_is_named_as_the_reason() {
         let mut a = Abr::new(Limits::default());
         let s = run(&mut a, Input { decode_ms: 30.0, ..fine() }, 4);
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].reason, "laptop CPU is busy");
+    }
+
+    #[test]
+    fn a_very_slow_laptop_keeps_full_size_at_half_rate_and_recovers() {
+        let mut a = Abr::new(Limits::default());
+        run(&mut a, Input { decode_ms: 45.0, cpu: 0.9, ..fine() }, 400);
+        assert_eq!((a.tier(), a.fps()), (2, 12));
+        assert_eq!(a.label(), "100% 12fps");
+        run(&mut a, fine(), 4000);
+        assert_eq!((a.tier(), a.fps()), (0, 60));
     }
 
     #[test]

@@ -145,6 +145,21 @@ async fn blackout_reconnects_and_resumes_the_session() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_outage_does_not_lower_quality() {
+    let r = rig().await;
+    let c = r.client();
+    flowing(&c, 60).await;
+    let before = c.sample().tier;
+    r.proxy.set(Impairment { down: true, ..Default::default() });
+    sleep(S * 4).await;
+    r.proxy.set(Impairment::default());
+    flowing(&c, 3).await;
+    sleep(MS * 400).await;
+    assert!(c.sample().tier <= before + 1, "{before} -> {}", c.sample().tier);
+    c.quit().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn held_keys_are_released_when_the_link_dies() {
     let r = rig().await;
     let c = r.client();

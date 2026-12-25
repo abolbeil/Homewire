@@ -68,9 +68,12 @@ struct Common {
     generation: AtomicU64,
 }
 
+/// Due time, order, contents, outgoing socket, destination.
+type Held = (Instant, u64, Vec<u8>, Arc<UdpSocket>, SocketAddr);
+
 /// One direction of the link.
 struct Lane {
-    tx: mpsc::UnboundedSender<(Instant, u64, Vec<u8>, Arc<UdpSocket>, SocketAddr)>,
+    tx: mpsc::UnboundedSender<Held>,
     c: Arc<Common>,
     st: Mutex<(Instant, u64, Rng)>,
 }
@@ -79,7 +82,7 @@ type Item = Reverse<(Instant, u64)>;
 
 impl Lane {
     fn start(c: Arc<Common>, seed: u64, tasks: &mut JoinSet<()>) -> Self {
-        let (tx, mut rx) = mpsc::unbounded_channel::<(Instant, u64, Vec<u8>, Arc<UdpSocket>, SocketAddr)>();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Held>();
         tasks.spawn(async move {
             let mut order: BinaryHeap<Item> = BinaryHeap::new();
             let mut body = HashMap::new();

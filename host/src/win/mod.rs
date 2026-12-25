@@ -112,6 +112,7 @@ impl Drop for InputDesktop {
 
 /// Binds the calling thread to the input desktop. Returns false when hidden.
 /// This is what lets the host follow desktop switches if it runs as SYSTEM.
+#[allow(clippy::missing_const_for_thread_local)] // it is const already
 fn follow_input_desktop() -> bool {
     thread_local! {
         /// The desktop this thread is bound to; it must stay open meanwhile.

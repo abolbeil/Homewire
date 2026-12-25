@@ -5,7 +5,6 @@ use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 
 use anyhow::{Context, Result};
-use fast_image_resize as fir;
 use homewire_proto::now_us;
 use homewire_proto::wire::FrameHeader;
 use openh264::decoder::Decoder;
@@ -13,6 +12,7 @@ use openh264::formats::YUVSource;
 use yuv::{YuvPlanarImage, YuvRange, YuvStandardMatrix};
 
 use crate::reorder::Frame;
+use crate::scale::Scaler;
 use crate::shared::{Picture, Shared, Wake};
 
 pub struct DecodeThread {
@@ -62,14 +62,14 @@ struct Codec {
 
 fn run(s: &Shared, rx: &mpsc::Receiver<Frame>, stamp: Option<StampReader>) {
     let mut codec: Option<Codec> = None;
-    let mut scaler = fir::Resizer::new();
-    let mut small: Vec<u32> = Vec::new();
+    let mut scaler = Scaler::default();
+    let mut scaled = Planes::default();
     let mut last_stamp = 0u32;
     let mut avg = 0f32;
     while let Ok((h, data)) = rx.recv() {
         let behind = s.n.queue.fetch_sub(1, Relaxed) > 1;
         let start = now_us();
-        let r = one(s, &mut codec, &mut scaler, &mut small, &h, &data, behind, stamp, &mut last_stamp);
+        let r = one(s, &mut codec, &mut scaler, &mut scaled, &h, &data, behind, stamp, &mut last_stamp);
         let us = (now_us() - start) as f32;
         avg = if avg == 0.0 { us } else { avg * 0.9 + us * 0.1 };
         s.n.decode_us_avg.store(avg as u32, Relaxed);
@@ -86,7 +86,7 @@ fn run(s: &Shared, rx: &mpsc::Receiver<Frame>, stamp: Option<StampReader>) {
             }
             Err(e) => {
                 // Skip to the next keyframe rather than show damage.
-                if s.n.decode_errors.fetch_add(1, Relaxed) % 100 == 0 {
+                if s.n.decode_errors.fetch_add(1, Relaxed).is_multiple_of(100) {
                     s.events.push("decoder", format!("frame {}: {e:#}", h.id));
                 }
                 codec = None;
@@ -100,8 +100,8 @@ fn run(s: &Shared, rx: &mpsc::Receiver<Frame>, stamp: Option<StampReader>) {
 fn one(
     s: &Shared,
     codec: &mut Option<Codec>,
-    scaler: &mut fir::Resizer,
-    small: &mut Vec<u32>,
+    scaler: &mut Scaler,
+    scaled: &mut Planes,
     h: &FrameHeader,
     data: &[u8],
     behind: bool,
@@ -134,38 +134,42 @@ fn one(
         s.n.stamps.fetch_add(1, Relaxed);
     }
 
-    let img = YuvPlanarImage {
-        y_plane: yuv.y(),
-        y_stride: sy as u32,
-        u_plane: yuv.u(),
-        u_stride: su as u32,
-        v_plane: yuv.v(),
-        v_stride: sv as u32,
-        width: w as u32,
-        height: hh as u32,
-    };
+    let (w, hh) = (w as u32, hh as u32);
+    let (cw, ch) = (w.div_ceil(2), hh.div_ceil(2));
+    let (tw, th) = fit((w, hh), s.get_viewport());
     let mut out = s.spare.lock().pop().unwrap_or_default();
-    let (tw, th) = fit((w as u32, hh as u32), s.get_viewport());
-    let direct = (tw, th) == (w as u32, hh as u32);
-    let first = if direct { &mut out } else { &mut *small };
-    first.resize(w * hh, 0);
+    out.resize(tw as usize * th as usize, 0);
+    let mut planes = [(yuv.y(), sy as u32), (yuv.u(), su as u32), (yuv.v(), sv as u32)];
+    if (tw, th) != (w, hh) {
+        // Enlarging here moves 1.5 bytes per pixel; after the conversion it
+        // would be 4 and cost more than decoding.
+        let from = [(w, hh), (cw, ch), (cw, ch)];
+        let to = [(tw, th), (tw.div_ceil(2), th.div_ceil(2)), (tw.div_ceil(2), th.div_ceil(2))];
+        for (i, dst) in scaled.iter_mut().enumerate() {
+            scaler.plane(planes[i], from[i], dst, to[i]);
+        }
+        for (i, src) in scaled.iter().enumerate() {
+            planes[i] = (src, to[i].0);
+        }
+    }
+    let img = YuvPlanarImage {
+        y_plane: planes[0].0,
+        y_stride: planes[0].1,
+        u_plane: planes[1].0,
+        u_stride: planes[1].1,
+        v_plane: planes[2].0,
+        v_stride: planes[2].1,
+        width: tw,
+        height: th,
+    };
     yuv::yuv420_to_bgra(
         &img,
-        bytes_mut(first),
-        w as u32 * 4,
+        bytes_mut(&mut out),
+        tw * 4,
         YuvRange::Limited,
         YuvStandardMatrix::Bt709,
     )
     .map_err(|e| anyhow::anyhow!("colour conversion failed: {e:?}"))?;
-    if !direct {
-        out.resize(tw as usize * th as usize, 0);
-        let from = fir::images::ImageRef::new(w as u32, hh as u32, bytes_mut(small), fir::PixelType::U8x4)?;
-        let mut to = fir::images::Image::from_slice_u8(tw, th, bytes_mut(&mut out), fir::PixelType::U8x4)?;
-        let opt = fir::ResizeOptions::new()
-            .resize_alg(fir::ResizeAlg::Interpolation(fir::FilterType::Bilinear))
-            .use_alpha(false);
-        scaler.resize(&from, &mut to, &opt)?;
-    }
     let old = s.picture.lock().replace(Picture {
         width: tw,
         height: th,
@@ -176,6 +180,8 @@ fn one(
     }
     Ok(true)
 }
+
+type Planes = [Vec<u8>; 3];
 
 pub fn recycle(s: &Shared, v: Vec<u32>) {
     let mut sp = s.spare.lock();

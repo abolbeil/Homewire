@@ -51,6 +51,13 @@ enum Cmd {
     },
     /// Put a bad link between the viewer and the host.
     Impair(Impair),
+    /// Measure how much CPU the picture costs here (run it on the laptop).
+    DecodeBench {
+        #[arg(long, default_value_t = 1920)]
+        width: u32,
+        #[arg(long, default_value_t = 1080)]
+        height: u32,
+    },
     /// Run host and viewer against each other over a link that misbehaves.
     Soak {
         #[arg(long, default_value_t = 10.0)]
@@ -122,6 +129,17 @@ async fn main() -> Result<()> {
                 None => return Ok(()),
             }
         },
+        Cmd::DecodeBench { width, height } => {
+            println!("{:<12} {:>10} {:>9} {:>10} {:>12}", "tier", "size", "Mbps", "ms/frame", "% of a core");
+            for r in homewire_netlab::decodebench::run(width & !1, height & !1)? {
+                println!(
+                    "{:<12} {:>10} {:>9.1} {:>10.2} {:>12.0}",
+                    r.tier, format!("{}x{}", r.size.0, r.size.1), r.mbps, r.ms_per_frame, r.core_pct
+                );
+            }
+            println!("Drawing the window adds a little. The host picks a tier by itself.");
+            Ok(())
+        }
         Cmd::Impair(a) => impair(a).await,
         Cmd::Soak { minutes, width, height, out } => {
             println!("Soak: {minutes} min at {width}x{height}. Host and viewer both run here.");
@@ -155,18 +173,18 @@ async fn impair(a: Impair) -> Result<()> {
     loop {
         tick.tick().await;
         n += 1;
-        if a.switch_every > 0 && n % a.switch_every == 0 {
+        if a.switch_every > 0 && n.is_multiple_of(a.switch_every) {
             p.change_address();
             println!("[{n:>5} s] address changed");
         }
-        if a.blackout_every > 0 && n % a.blackout_every == 0 {
+        if a.blackout_every > 0 && n.is_multiple_of(a.blackout_every) {
             println!("[{n:>5} s] blackout for {} ms", a.blackout_ms);
             p.set(Impairment { down: true, ..imp });
             tokio::time::sleep(Duration::from_millis(a.blackout_ms)).await;
             p.set(imp);
             println!("[{n:>5} s] link is back");
         }
-        if n % 10 == 0 {
+        if n.is_multiple_of(10) {
             let (ok, lost, over) = p.stats();
             println!("[{n:>5} s] passed {ok}, dropped {lost}, queue overflow {over}");
         }

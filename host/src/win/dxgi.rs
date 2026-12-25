@@ -203,7 +203,7 @@ pub struct Converter {
 
 impl Converter {
     pub fn new(d: &Duplicator, w: u32, h: u32) -> Result<Self> {
-        ensure!(w % 2 == 0 && h % 2 == 0, "odd picture size");
+        ensure!(w.is_multiple_of(2) && h.is_multiple_of(2), "odd picture size");
         // SAFETY: COM calls with live parameters; views keep their textures alive.
         unsafe {
             let vdev: ID3D11VideoDevice = d.device.cast()?;

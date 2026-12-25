@@ -291,7 +291,7 @@ fn probe(p: &dyn Platform, monitor: usize, seconds: u64) -> Result<()> {
             height: even(h),
             fps: 60,
             kbps: 20_000,
-            key: n % 120 == 0,
+            key: n.is_multiple_of(120),
             capture_us: now_us(),
         })?;
         n += 1;

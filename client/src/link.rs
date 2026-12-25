@@ -505,7 +505,7 @@ async fn live(
             _ = tick.tick() => {
                 ping += 1;
                 send_feedback(s, &conn);
-                if ping % 2 == 0 {
+                if ping.is_multiple_of(2) {
                     let d = Dgram::Ping { id: ping, client_us: now_us() };
                     let _ = conn.send_datagram(wire::encode(&d).into());
                     if let Some((seq, pointer)) = s.input.take_pointer(true) {
@@ -525,7 +525,7 @@ async fn live(
                 let quiet = heard.elapsed();
                 let since_rebind = last_rebind.map_or(Duration::MAX, |x| x.elapsed());
 
-                if ping % 5 == 0 || quiet > SUSPICIOUS {
+                if ping.is_multiple_of(5) || quiet > SUSPICIOUS {
                     let now = route_source(remote);
                     match now {
                         None if !no_route => {
@@ -569,12 +569,12 @@ async fn live(
                     conn.close(close::LINK_LOST.into(), b"");
                     break End::Lost(format!("link went silent on {} ({})", link.name, link.kind.label()));
                 }
-                if ping % 5 == 0 {
+                if ping.is_multiple_of(5) {
                     t.recv_bytes = base.0 + st.udp_rx.bytes;
                     t.sent_bytes = base.1 + st.udp_tx.bytes;
                     stats.update(s, &conn, t, &link, local, &welcome, *jitter.lock(), quiet);
                 }
-                if ping % 8 == 0 && welcome.clipboard_allowed {
+                if ping.is_multiple_of(8) && welcome.clipboard_allowed {
                     share_clipboard(s, clip, &out);
                 }
             }
@@ -796,7 +796,7 @@ impl StatsState {
             encoder: h.encoder,
         };
         self.n += 1;
-        if self.n % 4 == 0 {
+        if self.n.is_multiple_of(4) {
             if let Some(l) = &s.log {
                 l.lock().sample(&new);
             }

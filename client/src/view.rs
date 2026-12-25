@@ -309,7 +309,7 @@ impl View {
 
 fn draw_cursor(dst: &mut [u32], dw: usize, dh: usize, c: &CursorShape, x: i64, y: i64) {
     let cw = usize::from(c.width);
-    for (i, p) in c.rgba.chunks_exact(4).enumerate() {
+    for (i, p) in c.rgba.as_chunks::<4>().0.iter().enumerate() {
         let (px, py) = (x + (i % cw) as i64, y + (i / cw) as i64);
         if p[3] == 0 || px < 0 || py < 0 || px >= dw as i64 || py >= dh as i64 {
             continue;

@@ -49,6 +49,12 @@ fn normal(p: i32, origin: i32, len: i32) -> i32 {
     (((i64::from(p - origin)) * 65535 + n / 2) / n) as i32
 }
 
+/// Windows ignores the virtual key when a scancode is given; Wine needs it.
+fn vk_for(scan: u32) -> VIRTUAL_KEY {
+    // SAFETY: no preconditions.
+    VIRTUAL_KEY(unsafe { MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX) } as u16)
+}
+
 impl Injector for SendInputInjector {
     fn move_abs(&mut self, x: u16, y: u16) {
         let r = *self.rect.lock();
@@ -102,9 +108,9 @@ impl Injector for SendInputInjector {
         // as a scancode; Num Lock shares its code without a prefix.
         let (vk, scan, flags) = match (k.code, k.ext) {
             (0x45, false) => (VK_PAUSE, 0, up),
-            (0x45, true) => (VIRTUAL_KEY(0), 0x45, up | KEYEVENTF_SCANCODE),
-            (c, false) => (VIRTUAL_KEY(0), c.into(), up | KEYEVENTF_SCANCODE),
-            (c, true) => (VIRTUAL_KEY(0), c.into(), up | KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY),
+            (0x45, true) => (VK_NUMLOCK, 0x45, up | KEYEVENTF_SCANCODE),
+            (c, false) => (vk_for(c.into()), c.into(), up | KEYEVENTF_SCANCODE),
+            (c, true) => (vk_for(0xe000 | u32::from(c)), c.into(), up | KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY),
         };
         self.send(INPUT {
             r#type: INPUT_KEYBOARD,

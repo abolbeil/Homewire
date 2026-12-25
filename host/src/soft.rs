@@ -61,7 +61,7 @@ struct SoftEncoder {
 
 impl SoftEncoder {
     fn new(p: &EncodeParams) -> Result<Self> {
-        ensure!(p.width % 2 == 0 && p.height % 2 == 0, "odd picture size");
+        ensure!(p.width.is_multiple_of(2) && p.height.is_multiple_of(2), "odd picture size");
         let threads = homewire_proto::proc::cores().clamp(1, 4) as u16;
         let cfg = EncoderConfig::new()
             .bitrate(BitRate::from_bps(p.kbps * 1000))
@@ -300,7 +300,7 @@ impl TestDesktop {
         let bx = w / 2 + (self.frame as usize * 5) % (w / 2 - bw).max(1);
         let by = h / 3;
         for y in by..by + bh {
-            for p in out.data[(y * w + bx) * 4..(y * w + bx + bw) * 4].chunks_exact_mut(4) {
+            for p in out.data[(y * w + bx) * 4..(y * w + bx + bw) * 4].as_chunks_mut::<4>().0 {
                 p.copy_from_slice(&[200, 120, 40, 255]);
             }
         }
@@ -413,7 +413,7 @@ impl CursorSource for TestCursor {
                 hot_y: 0,
                 rgba: [0, 0, 0, 255].repeat(64),
             }),
-            pos: (self.0 % 4 == 0).then_some(((self.0 * 16) as u16, 9000, true)),
+            pos: self.0.is_multiple_of(4).then_some(((self.0 * 16) as u16, 9000, true)),
         }
     }
 }

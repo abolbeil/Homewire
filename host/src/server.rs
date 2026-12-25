@@ -653,7 +653,10 @@ async fn share_clipboard(
             }
             m = incoming.recv() => match m {
                 Some(x) => tokio::task::block_in_place(|| clip.set(&x)),
-                None => return Ok(std::future::pending().await),
+                None => {
+                    // The session is ending; it will drop this task.
+                    std::future::pending::<()>().await;
+                }
             },
         }
     }
@@ -701,7 +704,9 @@ async fn tick(
 
         let (f, heard) = *live.feedback.lock();
         let shift = with_abr(&s, conn_id, |a| {
-            let r = a.step(&AbrInput {
+            // A silent link says nothing about quality; judging it would make
+            // every outage end in a blurry picture.
+            let input = (heard.elapsed() < Duration::from_millis(400)).then_some(AbrInput {
                 rtt_ms: rtt,
                 min_rtt_ms: base,
                 skipped: skipped / (skipped + encoded as f32).max(1.0),
@@ -711,6 +716,7 @@ async fn tick(
                 decode_queue: f.decode_queue,
                 cpu: f.cpu / 100.0 / f32::from(f.cores.max(1)),
             });
+            let r = input.and_then(|i| a.step(&i));
             // Enough frames to cover the round trip, never a long queue.
             let frame_ms = 1000.0 / a.fps() as f32;
             let want = 2.0 + ((base + 5.0) / frame_ms).ceil();
@@ -724,7 +730,8 @@ async fn tick(
         apply_target(&s, &live, conn_id);
 
         let (capture_backend, encoder) = s.pipeline.names();
-        let (tier, kbps) = with_abr(&s, conn_id, |a| (a.tier(), a.kbps())).unwrap_or_default();
+        let (tier, kbps, tier_name) =
+            with_abr(&s, conn_id, |a| (a.tier(), a.kbps(), a.label())).unwrap_or_default();
         out.send(HostMsg::Telemetry(Box::new(HostTelemetry {
             capture_backend,
             encoder,
@@ -735,7 +742,7 @@ async fn tick(
             skipped_backlog: n.skipped.load(Relaxed) / 2,
             encoder_queue: s.pipeline.in_flight(),
             tier,
-            tier_name: TIERS[tier as usize].name.into(),
+            tier_name,
             target_kbps: kbps,
             cpu: cpu.sample(),
             capture_restarts: n.restarts.load(Relaxed),

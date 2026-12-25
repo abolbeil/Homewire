@@ -7,6 +7,7 @@ pub mod keys;
 pub mod link;
 pub mod pair;
 pub mod reorder;
+pub mod scale;
 pub mod shared;
 #[cfg(windows)]
 pub mod syskeys;
