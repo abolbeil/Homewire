@@ -386,6 +386,7 @@ async fn serve(s: &Arc<Shared>, conn: &quinn::Connection) -> Result<()> {
                     }
                     None => (conn_id, false, Abr::new(s.cfg.limits)),
                 };
+                abr.link_changed();
                 abr.set_lock(lock_tier);
                 *g = Some(Session {
                     id,
@@ -678,9 +679,10 @@ async fn tick(
     let n = s.pipeline.counters();
     cap_rate.of_total(n.captured.load(Relaxed));
     enc_rate.of_total(n.encoded.load(Relaxed));
-    let mut last = (n.encoded.load(Relaxed), n.skipped.load(Relaxed), n.encode_us.load(Relaxed), 0u64);
+    let mut last = (n.encoded.load(Relaxed), n.skipped.load(Relaxed), n.encode_us.load(Relaxed), 0u64, n.withheld.load(Relaxed));
     let mut min_rtt = [f32::MAX; 2];
     let mut rotated = Instant::now();
+    let mut address = conn.remote_address();
     let mut encode_ms = 0.0;
     for step in 0u64.. {
         t.tick().await;
@@ -692,7 +694,7 @@ async fn tick(
         min_rtt[0] = min_rtt[0].min(rtt);
         let base = min_rtt[0].min(min_rtt[1]);
 
-        let now = (n.encoded.load(Relaxed), n.skipped.load(Relaxed), n.encode_us.load(Relaxed), st.udp_tx.bytes);
+        let now = (n.encoded.load(Relaxed), n.skipped.load(Relaxed), n.encode_us.load(Relaxed), st.udp_tx.bytes, n.withheld.load(Relaxed));
         let encoded = now.0 - last.0;
         // Skips are re-tried every half interval, so two skips are one frame.
         let skipped = (now.1 - last.1) as f32 / 2.0;
@@ -700,7 +702,13 @@ async fn tick(
             encode_ms = (now.2 - last.2) as f32 / encoded as f32 / 1000.0;
         }
         let kbps = (now.3 - last.3) as f32 * 8.0 / 250.0;
+        let withheld = (now.4 - last.4) as u32;
         last = now;
+        if conn.remote_address() != address {
+            address = conn.remote_address();
+            s.events.push("link", format!("laptop moved to {address}"));
+            with_abr(&s, conn_id, Abr::link_changed);
+        }
 
         let (f, heard) = *live.feedback.lock();
         let shift = with_abr(&s, conn_id, |a| {
@@ -711,6 +719,7 @@ async fn tick(
                 min_rtt_ms: base,
                 skipped: skipped / (skipped + encoded as f32).max(1.0),
                 sent_kbps: kbps,
+                withheld,
                 frames: encoded as u32,
                 decode_ms: f.decode_us as f32 / 1000.0,
                 decode_queue: f.decode_queue,

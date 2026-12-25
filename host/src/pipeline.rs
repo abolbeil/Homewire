@@ -47,6 +47,8 @@ pub struct Counters {
     pub captured: AtomicU64,
     pub encoded: AtomicU64,
     pub skipped: AtomicU64,
+    /// Encode calls that produced nothing.
+    pub withheld: AtomicU64,
     pub encode_us: AtomicU64,
     pub restarts: AtomicU32,
     pub last_sent: AtomicU64,
@@ -334,6 +336,9 @@ fn run(s: &Shared, platform: &dyn Platform, events: &Events) {
             Ok(packets) => {
                 encode_errors = 0;
                 let us = now_us() - started;
+                if packets.is_empty() {
+                    n.withheld.fetch_add(1, Relaxed);
+                }
                 for p in packets {
                     want_key &= !p.key;
                     n.encoded.fetch_add(1, Relaxed);

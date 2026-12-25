@@ -58,6 +58,10 @@ struct Connect {
     /// One or more host addresses (all are tried at once)
     #[arg(required = true)]
     hosts: Vec<String>,
+    /// Use only the given addresses, not others the host reports. Needed when
+    /// testing through `hwnet impair`
+    #[arg(long)]
+    fixed_address: bool,
     /// Which trusted host to expect, if there is more than one
     #[arg(long)]
     fingerprint: Option<Fingerprint>,
@@ -170,7 +174,7 @@ fn connect(dir: &std::path::Path, trust: &TrustStore, c: Connect) -> Result<()> 
         hosts,
         name: computer_name(),
         give_up_after: Duration::ZERO,
-        learn_addrs: true,
+        learn_addrs: !c.fixed_address,
         clip: None,
     };
     let rt = tokio::runtime::Builder::new_multi_thread()

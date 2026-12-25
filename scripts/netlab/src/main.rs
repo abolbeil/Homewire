@@ -51,6 +51,8 @@ enum Cmd {
     },
     /// Put a bad link between the viewer and the host.
     Impair(Impair),
+    /// Summarise a viewer log (homewire-client.jsonl) after a live test.
+    Report { file: PathBuf },
     /// Measure how much CPU the picture costs here (run it on the laptop).
     DecodeBench {
         #[arg(long, default_value_t = 1920)]
@@ -129,6 +131,10 @@ async fn main() -> Result<()> {
                 None => return Ok(()),
             }
         },
+        Cmd::Report { file } => {
+            print!("{}", homewire_netlab::report::run(&file)?);
+            Ok(())
+        }
         Cmd::DecodeBench { width, height } => {
             println!("{:<12} {:>10} {:>9} {:>10} {:>12}", "tier", "size", "Mbps", "ms/frame", "% of a core");
             for r in homewire_netlab::decodebench::run(width & !1, height & !1)? {

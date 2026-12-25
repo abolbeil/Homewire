@@ -67,6 +67,8 @@ pub struct Totals {
     pub recovery_max_ms: f64,
     /// Longest wait for a picture after a switch without a gap.
     pub switch_max_ms: f64,
+    /// Mean frames per second shown in each phase, worst round.
+    pub fps_by_phase_worst: std::collections::BTreeMap<String, f64>,
     pub latency_median_ms: f64,
     pub latency_p95_ms: f64,
     pub both_ends_cpu_pct_of_one_core: f32,
@@ -137,7 +139,8 @@ pub async fn run(minutes: f64, size: (u32, u32), mut say: impl FnMut(String)) ->
                     note = format!("recovered {:.0} ms after the link returned", d.as_secs_f64() * 1000.0);
                 }
             }
-            let end = Instant::now() + Duration::from_secs(p.secs);
+            let (f0, t0) = (frames(), Instant::now());
+            let end = t0 + Duration::from_secs(p.secs);
             while Instant::now() < end && start.elapsed() < limit {
                 // A user who keeps working.
                 n += 1;
@@ -153,10 +156,15 @@ pub async fn run(minutes: f64, size: (u32, u32), mut say: impl FnMut(String)) ->
                 }
                 sleep(Duration::from_millis(20)).await;
             }
+            let fps = (frames() - f0) as f64 / t0.elapsed().as_secs_f64();
+            if t0.elapsed().as_secs() >= p.secs {
+                let w = t.fps_by_phase_worst.entry(p.name.into()).or_insert(f64::MAX);
+                *w = w.min(fps);
+            }
             let x = c.sample();
             say(format!(
                 "[{:>5.0} s] {:<20} {:>4.1} fps {:>6.2} Mbps rtt {:>5.1} ms delay {:>4.0} ms {} disconnects {} | {note}",
-                start.elapsed().as_secs_f64(), p.name, x.decode_fps, x.recv_mbps, x.rtt_ms, x.latency_ms, x.tier_name, x.disconnects
+                start.elapsed().as_secs_f64(), p.name, fps, x.recv_mbps, x.rtt_ms, x.latency_ms, x.tier_name, x.disconnects
             ));
         }
         let _ = round;

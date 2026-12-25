@@ -81,6 +81,8 @@ pub struct Input {
     /// Share of due frames that were skipped because of backlog, 0..1.
     pub skipped: f32,
     pub sent_kbps: f32,
+    /// Pictures the encoder left out to stay within its bitrate.
+    pub withheld: u32,
     /// Frames encoded in this step; 0 means the desktop is idle.
     pub frames: u32,
     pub decode_ms: f32,
@@ -177,9 +179,17 @@ impl Abr {
         Shift { from, to, reason }
     }
 
+    /// The client moved to another link: what failed on the old one says
+    /// nothing about this one, so upgrades may be tried soon again.
+    pub fn link_changed(&mut self) {
+        self.hold = MIN_HOLD;
+        self.good = 0;
+        self.since_up = u32::MAX;
+    }
+
     pub fn step(&mut self, i: &Input) -> Option<Shift> {
         self.since_up = self.since_up.saturating_add(1);
-        if i.frames == 0 && i.skipped == 0.0 {
+        if i.frames == 0 && i.skipped == 0.0 && i.withheld == 0 {
             // Idle desktop: nothing was learned.
             return None;
         }
@@ -194,7 +204,9 @@ impl Abr {
             let capacity = (i.sent_kbps * 0.9) as u32;
             starved = capacity < self.floor();
             self.kbps = (self.kbps * 4 / 5).min(capacity).max(self.floor());
-        } else if queue_ms < 15.0 && i.sent_kbps > self.kbps as f32 * 0.6 {
+        } else if queue_ms < 15.0 && (i.sent_kbps > self.kbps as f32 * 0.6 || i.withheld > 0) {
+            // Low traffic normally means the content needs no more. Not when
+            // the encoder is leaving pictures out: then it is starving.
             self.kbps = (self.kbps + self.kbps / 16 + 50).min(self.cap());
         }
         let at_floor = starved || self.kbps <= self.floor();
@@ -337,6 +349,17 @@ mod tests {
         }
         assert!(a.kbps() < 3_500, "{}", a.kbps());
         assert!(a.tier() >= 3);
+    }
+
+    #[test]
+    fn a_starving_encoder_gets_more_bitrate() {
+        // Tier 3 at its floor; the encoder drops pictures, so little is sent.
+        let mut a = Abr::new(Limits::default());
+        a.set_lock(Some(3));
+        run(&mut a, Input { skipped: 0.9, sent_kbps: 100.0, ..fine() }, 50);
+        assert_eq!(a.kbps(), 2_500);
+        run(&mut a, Input { sent_kbps: 1_100.0, withheld: 4, frames: 1, ..fine() }, 40);
+        assert_eq!(a.kbps(), 8_000);
     }
 
     #[test]

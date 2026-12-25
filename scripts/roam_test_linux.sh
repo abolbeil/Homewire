@@ -59,7 +59,8 @@ done
 echo "all links gone for 10 s"; off eth0; off wlan0; sleep 10; on eth0 1; on wlan0 2; sleep 6
 kill -INT $CPID; wait $CPID || true
 cp "$W/client.log" "${LOG:-/tmp/homewire-roam-client.log}"
-grep -E '^\[' "$W/client.log" || true
+cp "$W/log/homewire-client.jsonl" "${JSONL:-/tmp/homewire-roam.jsonl}"
+$BIN/hwnet report "$W/log/homewire-client.jsonl"
 python3 - "$W/log/homewire-client.jsonl" <<'P'
 import json, sys, statistics as st
 ev, sm = [], []
