@@ -8,17 +8,31 @@ mod inject;
 mod mf;
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context, Result};
 use homewire_proto::clip::{Clip, SystemClip};
 use parking_lot::Mutex;
-use windows::core::BOOL;
-use windows::Win32::Foundation::{LPARAM, RECT};
+use windows::core::{BOOL, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
 };
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Shell::{IShellDispatch, Shell};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, OpenInputDesktop, SetThreadDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, HDESK,
 };
@@ -130,6 +144,49 @@ fn follow_input_desktop() -> bool {
     true
 }
 
+/// How trusted Windows considers a process; `None` when it will not say.
+unsafe fn integrity(process: HANDLE) -> Option<u32> {
+    // SAFETY: `process` is valid; the buffer is aligned and its size is given.
+    // The SID returned points into the buffer, which is still alive.
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+        let mut buf = [0u64; 16];
+        let mut n = 0;
+        let r = GetTokenInformation(token, TokenIntegrityLevel, Some(buf.as_mut_ptr().cast()), 128, &mut n);
+        let _ = CloseHandle(token);
+        r.ok()?;
+        let sid = (*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let last = u32::from((*GetSidSubAuthorityCount(sid)).checked_sub(1)?);
+        Some(*GetSidSubAuthority(sid, last))
+    }
+}
+
+/// The program of the window in front, and whether it is out of our reach:
+/// Windows silently discards input sent to a more trusted window, such as
+/// Task Manager, unless the sender is as trusted.
+fn front_window() -> Option<(String, bool)> {
+    // SAFETY: plain queries; the process handle is closed once.
+    unsafe {
+        let w = GetForegroundWindow();
+        let mut pid = 0;
+        if w.is_invalid() || GetWindowThreadProcessId(w, Some(&mut pid)) == 0 || pid == 0 {
+            return None;
+        }
+        let own = integrity(GetCurrentProcess())?;
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let theirs = integrity(p);
+        let mut path = [0u16; 1024];
+        let mut n = path.len() as u32;
+        let named = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(p);
+        let path = if named { wide(&path) } else { String::new() };
+        let name = path.rsplit('\\').next().filter(|n| !n.is_empty()).unwrap_or("The window in front");
+        // Reading the token of a more trusted process is refused.
+        Some((name.chars().take(60).collect(), theirs.is_none_or(|t| t > own)))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// Duplication and GPU encoder, falling back step by step.
@@ -144,6 +201,8 @@ pub struct WindowsPlatform {
     source: Source,
     rect: Arc<Mutex<Rect>>,
     on_desktop: Mutex<Option<Instant>>,
+    /// The last clicks did not arrive in Windows.
+    refused: Arc<AtomicBool>,
 }
 
 impl WindowsPlatform {
@@ -153,6 +212,7 @@ impl WindowsPlatform {
             source,
             rect: Arc::new(Mutex::new(rect)),
             on_desktop: Mutex::new(None),
+            refused: Arc::default(),
         }
     }
 }
@@ -248,6 +308,29 @@ impl Platform for WindowsPlatform {
     fn hidden(&self) -> bool {
         InputDesktop::open().is_none()
     }
+    fn input_blocked(&self) -> Option<String> {
+        let (program, higher) = front_window()?;
+        if higher {
+            return Some(format!("{program} runs as administrator there and Homewire does not."));
+        }
+        self.refused.load(Relaxed).then(|| format!("{program} or security software there discards them."))
+    }
+    fn show_desktop(&self) {
+        // The shell does this for us, and it may minimise every window. COM
+        // wants a thread of its own.
+        std::thread::spawn(|| {
+            // SAFETY: COM is initialised on this thread before it is used.
+            let r = unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+                    .ok()
+                    .and_then(|()| CoCreateInstance::<_, IShellDispatch>(&Shell, None, CLSCTX_INPROC_SERVER))
+                    .and_then(|s| s.MinimizeAll())
+            };
+            if let Err(e) = r {
+                eprintln!("cannot minimise the windows: {e}");
+            }
+        });
+    }
     fn keep_awake(&self, on: bool) {
         // Watching is not input, so Windows would sleep or blank the screen in
         // the middle of a session.
@@ -261,7 +344,7 @@ impl Platform for WindowsPlatform {
         monitors().len()
     }
     fn injector(&self) -> Box<dyn Injector> {
-        Box::new(inject::SendInputInjector::new(self.rect.clone()))
+        Box::new(inject::SendInputInjector::new(self.rect.clone(), self.refused.clone()))
     }
     fn cursor(&self) -> Box<dyn CursorSource> {
         Box::new(cursor::SystemCursor::new(self.rect.clone()))

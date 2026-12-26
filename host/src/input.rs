@@ -116,6 +116,7 @@ impl Worker {
                             self.out.key(k, down);
                         }
                     }
+                    InputEvent::Locks(l) => self.out.locks(l),
                     InputEvent::ReleaseAll => self.release_all(),
                 }
             }

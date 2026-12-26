@@ -159,6 +159,17 @@ pub fn banner(state: &str, last: &str, status: DesktopStatus) -> Option<Vec<Line
     }
 }
 
+/// Why nothing happens when the user clicks.
+pub fn blocked(why: &str) -> Vec<Line> {
+    vec![
+        (WARN, "The host ignores your clicks and keys".into()),
+        (WHITE, why.into()),
+        (WHITE, "Ctrl+Alt+Home minimises all windows there.".into()),
+        (DIM, "Lasting cure, in Homewire on the host:".into()),
+        (DIM, "Settings, turn on Control administrator windows.".into()),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

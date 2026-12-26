@@ -1,6 +1,20 @@
 # Test report, 26 December 2026
 
-Everything below was measured on one Linux virtual machine with two CPU cores and no graphics card. The Windows programs ran under Wine 9. Version 0.1 also ran on the owner's real desktop and laptop, who reported it smooth; no numbers were taken there. **Version 0.2 has not run on real computers yet.**
+Everything below was measured on one Linux virtual machine with two CPU cores and no graphics card. The Windows programs ran under Wine 9. Version 0.1 also ran on the owner's real desktop and laptop, who reported it smooth; no numbers were taken there. Version 0.2 ran there too; its owner found that Task Manager ignored the laptop, which 0.3 addresses. **Version 0.3 has not run on real computers yet.**
+
+## New in version 0.3
+
+| Checked | How |
+|---|---|
+| Caps Lock on the desktop follows the laptop, both ways | Typed between the Windows programs under Wine |
+| A Ctrl key stuck at the desktop is released by the next click | The same |
+| Clicks are not reported as ignored when they arrive | The same |
+| The laptop is told why clicks are ignored | Automated test with a simulated reason |
+| Opening the program twice leaves one copy | Windows program under Wine |
+
+**Not tested, because only real Windows has it:** control of administrator windows, its switch and the copy in Program Files (the script was only checked for errors), minimising all windows, letting go of keys after Ctrl+Alt+Del, touch screens, and number pad digits.
+
+Automated tests: 93, all passing.
 
 ## New in version 0.2
 
@@ -16,7 +30,7 @@ Everything below was measured on one Linux virtual machine with two CPU cores an
 
 **Not tested:** a real network card waking from sleep or shutdown, the **Set up** button for waking (its scripts were only checked for errors), and capture of the Windows key and Alt+Tab against the real Windows shell.
 
-Automated tests: 92, all passing, two complete runs in a row. A nine-minute soak: 6 disconnects, all 6 resumed; median picture delay 16 ms; one freeze over 1 s (1.1 s).
+Automated tests of 0.2: 92, all passing, two complete runs in a row. A nine-minute soak: 6 disconnects, all 6 resumed; median picture delay 16 ms; one freeze over 1 s (1.1 s).
 
 ## Never confirmed on real computers
 

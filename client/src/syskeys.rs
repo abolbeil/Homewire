@@ -13,14 +13,18 @@ use homewire_proto::wire::Scan;
 use parking_lot::Mutex;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::StationsAndDesktops::{
+    CloseDesktop, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS,
+};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC_EX};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
+    CallNextHookEx, DispatchMessageW, GetMessageW, KillTimer, SetTimer, PostThreadMessageW, SetWindowsHookExW,
     UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_UP, MSG, WH_KEYBOARD_LL,
-    WM_QUIT,
+    WM_QUIT, WM_TIMER,
 };
 
+use crate::router::{lock_key, SwitchKey, SCROLL};
 use crate::shared::{Shared, Wake};
 
 /// True while the viewer window is focused and shortcuts go to the desktop.
@@ -54,10 +58,22 @@ impl SystemKeys {
                         }
                     };
                     id.store(GetCurrentThreadId(), Relaxed);
+                    // Ctrl+Alt+Del, Win+L and UAC questions switch to a screen
+                    // of Windows' own. Keys let go of there are never reported.
+                    let timer = SetTimer(None, 0, 150, None);
+                    let mut away = false;
                     let mut m = MSG::default();
                     while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+                        if m.message == WM_TIMER {
+                            let now = elsewhere();
+                            if now && !away {
+                                let_go();
+                            }
+                            away = now;
+                        }
                         DispatchMessageW(&m);
                     }
+                    let _ = KillTimer(None, timer);
                     let _ = UnhookWindowsHookEx(hook);
                 }
             })
@@ -87,6 +103,29 @@ impl Drop for SystemKeys {
             let _ = j.join();
         }
         *TARGET.lock() = None;
+    }
+}
+
+/// Whether this laptop shows a screen no program can see.
+fn elsewhere() -> bool {
+    // SAFETY: no pointers involved; the handle is closed at once.
+    unsafe {
+        match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) {
+            Ok(d) => {
+                let _ = CloseDesktop(d);
+                false
+            }
+            Err(_) => true,
+        }
+    }
+}
+
+fn let_go() {
+    if let Some((shared, held)) = TARGET.lock().as_mut() {
+        held.clear();
+        shared.router.lock().forget();
+        shared.input.release_all();
+        shared.events.push("input", "Windows took the keyboard for a moment; all keys released");
     }
 }
 
@@ -136,6 +175,11 @@ fn take(k: &KBDLLHOOKSTRUCT) -> bool {
     } else {
         scan_of(k.scanCode, k.flags.contains(LLKHF_EXTENDED))
     };
+    // The laptop keeps its own lock keys, so that the lights on the keyboard
+    // are right; the window tells the desktop to follow.
+    if lock_key(s) && !(s == SCROLL && shared.router.lock().switch == SwitchKey::ScrollLock) {
+        return false;
+    }
     if up {
         // Pressed before we took over: Windows must see the release.
         if !held.remove(&s) {

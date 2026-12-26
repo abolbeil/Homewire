@@ -206,6 +206,7 @@ pub async fn run(
             );
         }
         ever = true;
+        *s.blocked.lock() = None;
         s.input.set_connected(true);
         s.connected.store(true, Relaxed);
         while input.try_recv().is_ok() {}
@@ -438,6 +439,7 @@ async fn live(
                             ClientMsg::LockTier(x)
                         }
                         Command::NextMonitor => ClientMsg::NextMonitor,
+                        Command::ShowDesktop => ClientMsg::ShowDesktop,
                         Command::ToggleClipboard => {
                             let on = !s.clipboard_on.load(Relaxed) && welcome.clipboard_allowed;
                             s.clipboard_on.store(on, Relaxed);
@@ -501,6 +503,11 @@ async fn live(
                     if old != x {
                         s.events.push("host", format!("desktop: {x:?}"));
                     }
+                    s.wake(Wake::Hud);
+                }
+                HostMsg::InputBlocked(x) => {
+                    s.events.push("input", x.as_deref().unwrap_or("the host accepts input again"));
+                    *s.blocked.lock() = x;
                     s.wake(Wake::Hud);
                 }
                 HostMsg::Clipboard(x) => {

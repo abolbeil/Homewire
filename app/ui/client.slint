@@ -220,6 +220,7 @@ export component ClientWindow inherits Window {
                     VerticalLayout { horizontal-stretch: 1; WideKey { key: root.switch-key == 0 ? "Ctrl Alt Enter" : root.switch-key == 1 ? "Right Ctrl" : "Scroll Lock"; what: "Between remote Windows and this laptop"; } }
                     VerticalLayout { horizontal-stretch: 1; WideKey { key: "Ctrl Alt End"; what: "Task Manager on the remote Windows"; } }
                 }
+                HorizontalLayout { spacing: 40px; WideKey { key: "Ctrl Alt Home"; what: "Minimise all windows on the remote Windows"; } }
                 Soft { text: "For these, hold all three and press one more key."; font-size: 16px; }
                 HorizontalLayout { alignment: start; spacing: 8px; padding-top: 6px; padding-bottom: 12px;
                     for k in ["Ctrl", "Alt", "Shift"]: Rectangle { width: 76px; height: 44px; border-radius: 8px; background: Theme.act; Txt { text: k; color: Theme.on-act; font-weight: 700; } }

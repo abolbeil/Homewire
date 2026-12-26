@@ -597,6 +597,12 @@ async fn serve(s: &Arc<Shared>, conn: &quinn::Connection) -> Result<()> {
                         }
                     }
                     ClientMsg::ClipboardEnabled(on) => live.clip_on.store(on && s.cfg.clipboard, Relaxed),
+                    ClientMsg::ShowDesktop => {
+                        if s.cfg.input {
+                            s.platform.show_desktop();
+                            s.events.push("input", "all windows minimised");
+                        }
+                    }
                     ClientMsg::Bye => return Ok(()),
                     ClientMsg::Hello { .. } => bail!("second hello"),
                 }
@@ -674,6 +680,22 @@ async fn serve(s: &Arc<Shared>, conn: &quinn::Connection) -> Result<()> {
                 out.send(HostMsg::Status(v)).await?;
                 if st.changed().await.is_err() {
                     bail!("video pipeline stopped");
+                }
+            }
+        });
+    }
+    if s.cfg.input {
+        let (out, s) = (out.clone(), s.clone());
+        tasks.spawn(async move {
+            let mut last = None;
+            let mut every = tokio::time::interval(Duration::from_millis(300));
+            loop {
+                every.tick().await;
+                let now = s.platform.input_blocked();
+                if now != last {
+                    s.events.push("input", now.as_deref().unwrap_or("the laptop's input is accepted again"));
+                    last.clone_from(&now);
+                    out.send(HostMsg::InputBlocked(now)).await?;
                 }
             }
         });

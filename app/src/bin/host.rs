@@ -51,9 +51,51 @@ fn main() {
     if let Some(code) = system::helper(&args) {
         std::process::exit(code);
     }
-    if let Err(e) = run(&args) {
+    let dir = folder("host");
+    let has = |a: &str| args.iter().any(|x| x == a);
+    let mut background = has("--background");
+    let mut replace = false;
+    if has("--full") {
+        // Started by the task, which cannot pass anything on.
+        let note = std::fs::read_to_string(dir.join(START_NOTE)).unwrap_or_default();
+        let _ = std::fs::remove_file(dir.join(START_NOTE));
+        background |= note.contains("background");
+        replace = note.contains("replace");
+        system::move_autostart_here();
+    } else if !system::has_full_control() && system::full_control() {
+        let newer = system::newer_than_installed()
+            && system::run_elevated(&format!("--full-control \"{}\"", system::user())).unwrap_or(false);
+        if hand_over(&dir, background, newer) {
+            return;
+        }
+    }
+    if !system::only_copy(TITLE, replace) {
+        return;
+    }
+    if let Err(e) = run(background) {
         homewire_app::fail(&e);
     }
+}
+
+/// The title of the window, by which copies find each other.
+const TITLE: &str = "Homewire on this desktop";
+const START_NOTE: &str = "start.txt";
+
+/// Lets the copy with administrator rights take over.
+fn hand_over(dir: &std::path::Path, background: bool, replace: bool) -> bool {
+    let mut note = String::new();
+    if background {
+        note += "background ";
+    }
+    if replace {
+        note += "replace";
+    }
+    let _ = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join(START_NOTE), note));
+    let ok = system::start_with_full_control();
+    if !ok {
+        let _ = std::fs::remove_file(dir.join(START_NOTE));
+    }
+    ok
 }
 
 fn platform() -> Arc<dyn Platform> {
@@ -66,7 +108,7 @@ fn platform() -> Arc<dyn Platform> {
     Arc::new(homewire_host::soft::TestPlatform::new(1920, 1080))
 }
 
-fn run(args: &[String]) -> Result<()> {
+fn run(background: bool) -> Result<()> {
     #[cfg(windows)]
     {
         homewire_host::win::become_dpi_aware();
@@ -130,7 +172,7 @@ fn run(args: &[String]) -> Result<()> {
     }
     update(&ui, &app);
     ui.show()?;
-    if args.iter().any(|a| a == "--background") {
+    if background {
         ui.window().set_minimized(true);
     }
     slint::run_event_loop()?;
@@ -153,7 +195,7 @@ fn fill(ui: &HostWindow, app: &App) {
     ui.set_control(s.control);
     ui.set_clipboard(s.clipboard);
     ui.set_autostart(system::autostart());
-    ui.set_elevated(system::elevated());
+    ui.set_full_control(system::full_control());
     ui.set_unsupported(!system::SUPPORTED);
     let n = platform().monitor_count();
     ui.set_monitors(model((1..=n).map(|i| if i == 1 { "Main".into() } else { format!("Screen {i}").into() }).collect()));
@@ -289,15 +331,36 @@ fn connect(ui: &HostWindow, app: &Arc<App>) {
         let _ = system::set_autostart(ui.get_autostart());
         ui.set_autostart(system::autostart());
     }));
-    ui.on_restart_elevated(with(|_, a| {
-        // The new copy needs the network ports, so let go of them first.
-        stop(a);
-        if system::run_elevated("--take-over").unwrap_or(false) {
-            let _ = slint::quit_event_loop();
-        } else {
-            start(a);
-        }
-    }));
+    {
+        let (w, a) = (ui.as_weak(), app.clone());
+        ui.on_full_control_changed(move |on| {
+            let (w, a) = (w.clone(), a.clone());
+            // Waits for the user's answer to Windows' question.
+            std::thread::spawn(move || {
+                let r = if on {
+                    system::run_elevated(&format!("--full-control \"{}\"", system::user()))
+                } else {
+                    system::run_elevated("--no-full-control")
+                };
+                let _ = w.upgrade_in_event_loop(move |ui| {
+                    let mut problem = r.as_ref().err().map(|e| format!("That did not work: {e:#}."));
+                    if on && r.is_ok_and(|yes| yes) && !system::has_full_control() {
+                        // The new copy closes this one once it is there.
+                        if hand_over(&a.dir, false, true) {
+                            return;
+                        }
+                        problem = Some("Windows did not start Homewire again. Close it and open it once more.".into());
+                    }
+                    ui.set_full_control(system::full_control());
+                    if let Some(p) = problem {
+                        ui.set_check_note(p.into());
+                        ui.set_page(2);
+                    }
+                    quick_checks(&a, ui.as_weak());
+                });
+            });
+        });
+    }
     ui.on_run_checks(with(full_checks));
     {
         let (w, a) = (ui.as_weak(), app.clone());
@@ -307,6 +370,13 @@ fn connect(ui: &HostWindow, app: &Arc<App>) {
                 Some("Allow") => "--setup-firewall",
                 Some("Make private") => "--trust-networks",
                 Some("Set up") => "--setup-wake",
+                Some("Turn on") => {
+                    if let Some(ui) = w.upgrade() {
+                        ui.set_check_note("".into());
+                        ui.invoke_full_control_changed(true);
+                    }
+                    return;
+                }
                 _ => return,
             };
             if let Some(ui) = w.upgrade() {
@@ -490,6 +560,25 @@ fn network_checks() -> Vec<Check> {
                 )
             });
         }
+        v.push(if system::elevated() && !system::full_control() {
+            check(
+                "Your laptop can control every window for now",
+                "Also Task Manager and others that run as administrator, until you close Homewire. Turn on keeps it that way.",
+                1,
+                "Turn on",
+            )
+        } else if system::elevated() {
+            check("Your laptop can control every window", "Also Task Manager, installers and others that run as administrator.", 1, "")
+        } else if system::full_control() {
+            check("Some windows ignore your laptop", "Your Windows account is not an administrator, so Task Manager and similar windows stay out of reach.", 0, "")
+        } else {
+            check(
+                "Some windows ignore your laptop",
+                "While Task Manager, an installer or another administrator window is in front, clicks and keys from the laptop do nothing.",
+                2,
+                "Turn on",
+            )
+        });
         let public: Vec<String> = system::networks().into_iter().filter(|n| n.public).map(|n| n.name).collect();
         if !public.is_empty() {
             v.push(check(

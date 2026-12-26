@@ -27,12 +27,24 @@ From then on: open both, choose **Connect**.
 | `Ctrl+Alt+Enter` in full screen | Leaves full screen; keyboard and mouse control the laptop |
 | `Ctrl+Alt+Enter` again, in the picture | Back to remote Windows, and to full screen if you came from there |
 | `Ctrl+Alt+End` | Opens Task Manager on remote Windows |
+| `Ctrl+Alt+Home` | Minimises all windows on remote Windows |
 
 * **Full screen is full control.** Everything goes to remote Windows: Alt+Tab, the Windows key, `Ctrl+Shift+Esc` and the rest.
 * **In a window** you choose. Shortcuts go to remote Windows unless you switch that off in **Settings**.
 * A sign tells for two seconds who has control, then disappears.
 * In **Settings** you can use the right Ctrl key or Scroll Lock instead of `Ctrl+Alt+Enter`.
 * `Ctrl+Alt+Del` always opens on the laptop. Windows gives it to no program. `Windows+L` may also lock the laptop.
+
+**Caps Lock and Num Lock** follow the laptop: what its lights show is what counts on remote Windows. A short sign shows each change.
+
+## Task Manager and other administrator windows
+
+Windows ignores clicks and keys from normal programs while Task Manager, an installer or another administrator window is in front. The picture goes on, but the laptop can do nothing.
+
+* **For good:** in Homewire on the desktop, open **Settings** and switch on **Control administrator windows**. Windows asks once. Homewire then runs with administrator rights from its own folder in Program Files, where no other program can change it. From then on you can start it as before.
+* **Right now:** press `Ctrl+Alt+Home` on the laptop. It minimises all windows on the desktop.
+
+The laptop tells you when this happens and which program is the reason. Anyone who controls the desktop from a paired laptop can then also change its system settings, so keep the laptop locked when you leave it.
 
 ## Switching the desktop on from the laptop
 
@@ -74,7 +86,6 @@ Daylight is light mode, night is dark mode. The button at the bottom left switch
 * **Moved the .exe?** The firewall rule names its place, so choose **Allow** again.
 * **Clipboard** is off until both sides switch it on.
 * **UAC questions, the lock screen and Ctrl+Alt+Del** cannot be seen or answered from the laptop. Windows hides them from every normal program.
-* **Programs that run as administrator** ignore the laptop's mouse and keyboard unless you choose **Restart as administrator** in the desktop's settings.
 * There is no sound, and one laptop connects at a time.
 
 More: [docs/ADVANCED.md](docs/ADVANCED.md) for how it works, security, network tests and building. [docs/TEST_REPORT.md](docs/TEST_REPORT.md) for what was tested and what was not.

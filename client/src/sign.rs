@@ -11,6 +11,13 @@ pub enum Shown {
     Laptop,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lock {
+    Caps,
+    Num,
+    Scroll,
+}
+
 pub struct Sign {
     pub width: usize,
     pub height: usize,
@@ -40,6 +47,17 @@ impl Sign {
             (W::Laptop, S::Chord) => include_bytes!("../assets/laptop-chord.png"),
             (W::Laptop, S::RightCtrl) => include_bytes!("../assets/laptop-right.png"),
             (W::Laptop, S::ScrollLock) => include_bytes!("../assets/laptop-scroll.png"),
+        })
+    }
+
+    pub fn lock(which: Lock, on: bool) -> Self {
+        Self::load(match (which, on) {
+            (Lock::Caps, true) => include_bytes!("../assets/caps-on.png"),
+            (Lock::Caps, false) => include_bytes!("../assets/caps-off.png"),
+            (Lock::Num, true) => include_bytes!("../assets/num-on.png"),
+            (Lock::Num, false) => include_bytes!("../assets/num-off.png"),
+            (Lock::Scroll, true) => include_bytes!("../assets/lock-on.png"),
+            (Lock::Scroll, false) => include_bytes!("../assets/lock-off.png"),
         })
     }
 
@@ -87,6 +105,9 @@ mod tests {
                     frame(&mut b, w, h, 0xf2c230);
                 }
             }
+        }
+        for l in [Lock::Caps, Lock::Num, Lock::Scroll] {
+            assert_ne!(Sign::lock(l, true).rgba, Sign::lock(l, false).rgba);
         }
         let b = Sign::new(Shown::Laptop, SwitchKey::Chord);
         let mut px = vec![0xffffff; 470 * 104];

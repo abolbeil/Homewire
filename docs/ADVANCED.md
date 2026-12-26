@@ -72,7 +72,7 @@ To start the host at sign-in with the rights to control administrator windows: `
 
 ### Keys
 
-On the laptop, **Ctrl+Alt+Enter** moves keyboard and mouse between remote Windows and the laptop. In full screen it also leaves full screen, and pressing it again returns there. **Ctrl+Alt+End** opens Task Manager on the desktop.
+On the laptop, **Ctrl+Alt+Enter** moves keyboard and mouse between remote Windows and the laptop. In full screen it also leaves full screen, and pressing it again returns there. **Ctrl+Alt+End** opens Task Manager on the desktop and **Ctrl+Alt+Home** minimises everything there.
 
 In full screen every key goes to the desktop, whatever the setting for shortcuts says. Windows keeps only Ctrl+Alt+Del, and sometimes Win+L, for the laptop itself. While the laptop has control, nothing you type or click is sent, and held keys are released first.
 

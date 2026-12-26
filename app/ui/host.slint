@@ -45,13 +45,13 @@ export component HostWindow inherits Window {
     in-out property <bool> clipboard;
     in-out property <bool> autostart;
     in-out property <bool> restart-needed;
-    in property <bool> elevated;
+    in-out property <bool> full-control;
     in-out property <bool> ask-close;
 
     callback share-start(); callback share-stop(); callback lock(); callback unlock(); callback disconnect();
     callback pair(); callback pair-cancel(); callback pair-answer(bool); callback forget(string);
     callback run-checks(); callback fix(int); callback settings-changed(); callback autostart-changed();
-    callback restart-elevated(); callback theme-changed(); callback quit(); callback minimize();
+    callback full-control-changed(bool); callback theme-changed(); callback quit(); callback minimize();
 
     HorizontalLayout {
         Rectangle {
@@ -194,7 +194,7 @@ export component HostWindow inherits Window {
                     Setting { title: "Laptop controls mouse and keyboard"; detail: "When off, the laptop can only watch."; Switch { label: "Laptop controls mouse and keyboard"; on: root.control; toggled => { root.control = !root.control; root.settings-changed(); } } }
                     Setting { title: "Share the clipboard"; detail: "Text you copy on one computer can be pasted on the other. The laptop has to switch it on too."; Switch { label: "Share the clipboard"; on: root.clipboard; toggled => { root.clipboard = !root.clipboard; root.settings-changed(); } } }
                     if !root.unsupported: Setting { title: "Start when I sign in"; detail: "Opens minimised and starts sharing."; Switch { label: "Start when I sign in"; on: root.autostart; toggled => { root.autostart = !root.autostart; root.autostart-changed(); } } }
-                    if !root.unsupported: Setting { title: "Control administrator windows"; detail: root.elevated ? "On until you close Homewire." : "Windows keeps programs that run as administrator out of reach unless Homewire does too."; if !root.elevated: Btn { icon: Icons.shield; text: "Restart as administrator"; clicked => { root.restart-elevated(); } } }
+                    if !root.unsupported: Setting { title: "Control administrator windows"; detail: "Task Manager, installers and similar. Homewire then runs with administrator rights, from a protected copy in Program Files. Windows asks you once."; Switch { label: "Control administrator windows"; on: root.full-control; toggled => { root.full-control = !root.full-control; root.full-control-changed(root.full-control); } } }
                     Setting { title: "Appearance"; Choice { options: ["Follow Windows", "Light", "Dark"]; index: Theme.choice; picked(i) => { Theme.choice = i; root.theme-changed(); } } }
                     Setting { title: "Keep pictures still"; detail: "Stops the moving wire and waves in the house picture."; Switch { label: "Keep pictures still"; on: Theme.calm; toggled => { Theme.calm = !Theme.calm; root.theme-changed(); } } }
                 } }

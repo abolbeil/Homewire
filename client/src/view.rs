@@ -11,7 +11,7 @@ use homewire_proto::wire::{Button, CursorShape};
 use tokio::sync::mpsc::UnboundedSender;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::PhysicalKey;
 use winit::window::{CursorGrabMode, CustomCursor, Fullscreen, Window, WindowId};
@@ -20,7 +20,13 @@ use crate::hud::{self, Panel};
 use crate::keys::scancode;
 use crate::router::{Action, TASK_MANAGER};
 use crate::shared::{Command, Shared, ViewCommand, ViewState, Wake};
+#[cfg(windows)]
+use crate::router::{lock_key, SwitchKey, SCROLL};
+#[cfg(windows)]
+use crate::sign::Lock;
 use crate::sign::{self, Shown, Sign};
+#[cfg(windows)]
+use homewire_proto::wire::Locks;
 
 pub struct ViewOptions {
     pub fullscreen: bool,
@@ -30,6 +36,8 @@ pub struct ViewOptions {
     pub shortcuts: bool,
 }
 
+/// The note about a window that ignores the laptop stays this long.
+const NOTE_TIME: Duration = Duration::from_secs(6);
 const SIGN_TIME: Duration = Duration::from_millis(2200);
 
 type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
@@ -46,6 +54,8 @@ struct View {
     hud_panel: Panel,
     hud_drawn: Option<Instant>,
     banner: Option<Panel>,
+    blocked: Option<String>,
+    note: Instant,
     relative: bool,
     focused: bool,
     grab_keys: bool,
@@ -62,6 +72,10 @@ struct View {
     cursor_version: u64,
     cursor_shape: Option<Arc<CursorShape>>,
     wheel: (f64, f64),
+    finger: Option<u64>,
+    /// What the desktop was last told about the lock keys, and when.
+    #[cfg(windows)]
+    locks: (Locks, Instant),
     pic: (u32, u32),
     error: Option<anyhow::Error>,
 }
@@ -87,6 +101,8 @@ pub fn run(s: Arc<Shared>, cmd: UnboundedSender<Command>, opt: ViewOptions) -> R
         hud_panel: Panel::default(),
         hud_drawn: None,
         banner: None,
+        blocked: None,
+        note: Instant::now(),
         relative: false,
         focused: false,
         laptop: false,
@@ -97,6 +113,9 @@ pub fn run(s: Arc<Shared>, cmd: UnboundedSender<Command>, opt: ViewOptions) -> R
         cursor_version: 0,
         cursor_shape: None,
         wheel: (0.0, 0.0),
+        finger: None,
+        #[cfg(windows)]
+        locks: (Locks::default(), Instant::now()),
         pic: (0, 0),
         error: None,
     };
@@ -228,9 +247,17 @@ impl View {
                 self.s.input.release_all();
             }
         }
+        #[cfg(windows)]
+        self.sync_locks(false);
         let due = self.hud_drawn.is_none_or(|t| t.elapsed() > Duration::from_millis(240));
         let sample = self.s.sample.lock().clone();
-        let b = hud::banner(&sample.state, &sample.last_disconnect, *self.s.status.lock());
+        let blocked = self.s.blocked.lock().clone();
+        if blocked != self.blocked {
+            self.blocked = blocked;
+            self.note = Instant::now();
+        }
+        let b = hud::banner(&sample.state, &sample.last_disconnect, *self.s.status.lock())
+            .or_else(|| self.blocked.as_deref().filter(|_| self.note.elapsed() < NOTE_TIME).map(hud::blocked));
         let had = self.banner.is_some();
         self.banner = b.map(|l| Panel::render(&l));
         let mut dirty = had || self.banner.is_some();
@@ -286,6 +313,44 @@ impl View {
         self.redraw();
     }
 
+    /// Makes the desktop follow the lock keys of this keyboard.
+    #[cfg(windows)]
+    fn sync_locks(&mut self, changed: bool) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL};
+        if self.laptop || !self.focused {
+            return;
+        }
+        // SAFETY: no preconditions.
+        let on = |vk: u16| unsafe { GetKeyState(vk.into()) } & 1 != 0;
+        let now = Locks { caps: on(VK_CAPITAL.0), num: on(VK_NUMLOCK.0), scroll: on(VK_SCROLL.0) };
+        if now == self.locks.0 && self.locks.1.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        let old = std::mem::replace(&mut self.locks, (now, Instant::now())).0;
+        self.s.input.locks(now);
+        if changed && old != now {
+            let (which, on) = if old.caps != now.caps {
+                (Lock::Caps, now.caps)
+            } else if old.num != now.num {
+                (Lock::Num, now.num)
+            } else {
+                (Lock::Scroll, now.scroll)
+            };
+            self.sign = Some((Sign::lock(which, on), Instant::now()));
+            self.redraw();
+        }
+    }
+
+    /// Moves the desktop's pointer to a place in the window.
+    fn point(&self, x: f64, y: f64) {
+        let (ax, ay, aw, ah) = self.area();
+        if aw < 2 || ah < 2 {
+            return;
+        }
+        let n = |v: f64, o: u32, len: u32| ((v - f64::from(o)) / f64::from(len - 1) * 65535.0).round().clamp(0.0, 65535.0) as u16;
+        self.s.input.move_abs(n(x, ax, aw), n(y, ay, ah));
+    }
+
     fn send(&self, c: Command) {
         let _ = self.cmd.send(c);
     }
@@ -304,6 +369,7 @@ impl View {
             Action::Quit => self.send(Command::Quit(true)),
             Action::Clipboard => self.send(Command::ToggleClipboard),
             Action::NextMonitor => self.send(Command::NextMonitor),
+            Action::ShowDesktop => self.send(Command::ShowDesktop),
             Action::Refresh => self.send(Command::Keyframe),
             Action::Reconnect => self.send(Command::Reconnect),
             Action::Tier(t) => self.send(Command::LockTier(t)),
@@ -555,6 +621,11 @@ impl ApplicationHandler<Wake> for View {
                 }
                 let Some(k) = scancode(k) else { return };
                 let down = event.state == ElementState::Pressed;
+                #[cfg(windows)]
+                if lock_key(k) && !(k == SCROLL && self.s.router.lock().switch == SwitchKey::ScrollLock) {
+                    self.sync_locks(true);
+                    return;
+                }
                 let v = self.s.router.lock().key(k, down, Instant::now());
                 if v.forward {
                     self.s.input.key(k, down);
@@ -568,14 +639,7 @@ impl ApplicationHandler<Wake> for View {
                 if self.relative {
                     return;
                 }
-                let (ax, ay, aw, ah) = self.area();
-                if aw < 2 || ah < 2 {
-                    return;
-                }
-                let n = |v: f64, o: u32, len: u32| {
-                    ((v - f64::from(o)) / f64::from(len - 1) * 65535.0).round().clamp(0.0, 65535.0) as u16
-                };
-                self.s.input.move_abs(n(position.x, ax, aw), n(position.y, ay, ah));
+                self.point(position.x, position.y);
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if self.laptop {
@@ -588,6 +652,10 @@ impl ApplicationHandler<Wake> for View {
                     }
                     return;
                 }
+                if state == ElementState::Pressed && self.blocked.is_some() {
+                    self.note = Instant::now(); // say again why nothing happens
+                    self.update_text();
+                }
                 let b = match button {
                     MouseButton::Left => Button::Left,
                     MouseButton::Right => Button::Right,
@@ -597,6 +665,24 @@ impl ApplicationHandler<Wake> for View {
                     MouseButton::Other(_) => return,
                 };
                 self.s.input.button(b, state == ElementState::Pressed);
+            }
+            WindowEvent::Touch(t) if !self.laptop && !self.relative => {
+                // One finger is the mouse.
+                if self.finger.is_some_and(|f| f != t.id) {
+                    return;
+                }
+                self.point(t.location.x, t.location.y);
+                match t.phase {
+                    TouchPhase::Started => {
+                        self.finger = Some(t.id);
+                        self.s.input.button(Button::Left, true);
+                    }
+                    TouchPhase::Moved => {}
+                    TouchPhase::Ended | TouchPhase::Cancelled => {
+                        self.finger = None;
+                        self.s.input.button(Button::Left, false);
+                    }
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let (x, y) = match delta {

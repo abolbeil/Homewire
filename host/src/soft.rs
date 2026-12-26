@@ -17,7 +17,7 @@ use parking_lot::Mutex;
 use yuv::{BufferStoreMut, YuvConversionMode, YuvPlanarImageMut, YuvRange, YuvStandardMatrix};
 
 use homewire_proto::clip::Clip;
-use homewire_proto::wire::{Button, CursorShape, Scan};
+use homewire_proto::wire::{Button, CursorShape, Locks, Scan};
 
 use crate::platform::{
     Acquire, Backend, CursorSource, CursorUpdate, EncodeParams, Injector, Packet, Platform,
@@ -346,6 +346,7 @@ impl CpuCapture for TestDesktop {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Injected {
+    Locks(Locks),
     Abs(u16, u16),
     Rel(i32, i32),
     Button(Button, bool),
@@ -380,6 +381,9 @@ impl Injector for RecordingInjector {
     }
     fn wheel(&mut self, dx: i16, dy: i16) {
         self.add(Injected::Wheel(dx, dy));
+    }
+    fn locks(&mut self, want: Locks) {
+        self.add(Injected::Locks(want));
     }
     fn key(&mut self, k: Scan, down: bool) {
         self.add(Injected::Key(k, down));
@@ -427,6 +431,8 @@ pub struct TestPlatform {
     pub clip: MemoryClip,
     /// Fails this many `open` calls, to exercise capture recovery.
     pub fail_opens: Arc<std::sync::atomic::AtomicU32>,
+    /// What the platform says about ignored input.
+    pub blocked: Arc<Mutex<Option<String>>>,
     /// Makes the running capture report a loss once.
     pub lose_once: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -440,6 +446,7 @@ impl TestPlatform {
             injected: RecordingInjector::default(),
             clip: MemoryClip::default(),
             fail_opens: Arc::default(),
+            blocked: Arc::default(),
             lose_once: Arc::default(),
         }
     }
@@ -478,6 +485,9 @@ impl Platform for TestPlatform {
             inner: TestDesktop::new(self.width, self.height, self.pause_every),
             lose: self.lose_once.clone(),
         })))
+    }
+    fn input_blocked(&self) -> Option<String> {
+        self.blocked.lock().clone()
     }
     fn monitor_count(&self) -> usize {
         1

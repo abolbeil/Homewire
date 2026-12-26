@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use homewire_proto::wire::{Button, CursorShape, DesktopStatus, Scan};
+use homewire_proto::wire::{Button, CursorShape, DesktopStatus, Locks, Scan};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncodeParams {
@@ -63,6 +63,8 @@ pub trait Injector: Send {
     fn button(&mut self, b: Button, down: bool);
     fn wheel(&mut self, dx: i16, dy: i16);
     fn key(&mut self, k: Scan, down: bool);
+    /// Brings Caps Lock, Num Lock and Scroll Lock into this state.
+    fn locks(&mut self, _want: Locks) {}
 }
 
 #[derive(Default)]
@@ -85,6 +87,12 @@ pub trait Platform: Send + Sync + 'static {
     }
     /// Called on the video thread when a laptop starts or stops watching.
     fn keep_awake(&self, _on: bool) {}
+    /// Why input from this process is being ignored right now, if it is.
+    fn input_blocked(&self) -> Option<String> {
+        None
+    }
+    /// Minimises all windows.
+    fn show_desktop(&self) {}
     fn monitor_count(&self) -> usize;
     fn injector(&self) -> Box<dyn Injector>;
     fn cursor(&self) -> Box<dyn CursorSource>;

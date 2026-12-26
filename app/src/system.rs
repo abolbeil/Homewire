@@ -28,6 +28,8 @@ pub fn helper(args: &[String]) -> Option<i32> {
         Some("--setup-firewall") => imp::write_firewall_rule(),
         Some("--trust-networks") => imp::make_networks_private(),
         Some("--setup-wake") => imp::setup_wake(),
+        Some("--full-control") => imp::install_full_control(args.get(1).map_or("", String::as_str)),
+        Some("--no-full-control") => imp::remove_full_control(),
         _ => return None,
     };
     Some(i32::from(r.is_err()))
@@ -61,6 +63,31 @@ mod imp {
     pub fn elevated() -> bool {
         false
     }
+    pub fn full_control() -> bool {
+        false
+    }
+    pub fn has_full_control() -> bool {
+        false
+    }
+    pub fn newer_than_installed() -> bool {
+        false
+    }
+    pub fn install_full_control(_: &str) -> Result<()> {
+        Ok(())
+    }
+    pub fn remove_full_control() -> Result<()> {
+        Ok(())
+    }
+    pub fn start_with_full_control() -> bool {
+        false
+    }
+    pub fn user() -> String {
+        String::new()
+    }
+    pub fn only_copy(_: &str, _: bool) -> bool {
+        true
+    }
+    pub fn move_autostart_here() {}
     pub fn autostart() -> bool {
         false
     }
@@ -76,22 +103,32 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use std::os::windows::process::CommandExt;
+    use std::path::PathBuf;
     use std::process::Command;
 
     use anyhow::{bail, ensure, Context};
-    use windows::core::{w, HSTRING, PCWSTR};
-    use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_SUCCESS};
+    use windows::core::{w, HSTRING, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_SUCCESS, HANDLE};
+    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
     use windows::Win32::Networking::NetworkListManager::{
         INetwork, INetworkListManager, NetworkListManager, NLM_ENUM_NETWORK_CONNECTED,
         NLM_NETWORK_CATEGORY_PRIVATE, NLM_NETWORK_CATEGORY_PUBLIC,
     };
-    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
     use windows::Win32::System::Registry::{
         RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
     };
-    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
-    use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, SW_HIDE, SW_SHOWNORMAL};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
+        WaitForSingleObject, INFINITE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE,
+    };
+    use windows::Win32::UI::Shell::{
+        FOLDERID_ProgramFiles, IsUserAnAdmin, SHGetKnownFolderPath, ShellExecuteExW, KF_FLAG_DEFAULT, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetWindowThreadProcessId, IsIconic, MessageBoxW, SetForegroundWindow, ShowWindow, MB_ICONERROR,
+        MB_OK, SW_HIDE, SW_RESTORE,
+    };
 
     use super::{Network, Result, WakeStatus};
     use homewire_proto::{DEFAULT_FIND_PORT, DEFAULT_PAIR_PORT, DEFAULT_PORT};
@@ -125,7 +162,11 @@ mod imp {
     }
 
     pub fn write_firewall_rule() -> Result<()> {
-        let program = format!("program={}", exe()?);
+        firewall_rule_for(&exe()?)
+    }
+
+    fn firewall_rule_for(exe: &str) -> Result<()> {
+        let program = format!("program={exe}");
         // Closing Windows' own firewall question leaves a blocking rule behind,
         // and that would win over ours.
         netsh(&["delete", "rule", "name=all", &program])?;
@@ -143,12 +184,18 @@ mod imp {
     const CARDS: &str = "$ErrorActionPreference='Stop'; $cards=@(Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' -and $_.MediaType -eq '802.3' });";
 
     fn powershell(script: &str) -> Result<(bool, String)> {
+        powershell_with(script, &[])
+    }
+
+    /// Values go through the environment, so no quoting can go wrong.
+    fn powershell_with(script: &str, vars: &[(&str, &str)]) -> Result<(bool, String)> {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
         let o = Command::new(format!("{root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"))
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .envs(vars.iter().copied())
             .creation_flags(NO_WINDOW)
             .output()
-            .context("cannot ask Windows about the network card")?;
+            .context("cannot start PowerShell")?;
         Ok((o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned()))
     }
 
@@ -223,17 +270,16 @@ mod imp {
     }
 
     /// Starts this program again with administrator rights and waits for it.
-    /// `false` when the user declined. With empty `args` it does not wait.
+    /// `false` when the user declined.
     pub fn run_elevated(args: &str) -> Result<bool> {
         let (file, params) = (HSTRING::from(exe()?), HSTRING::from(args));
-        let wait = !args.is_empty() && !args.starts_with("--take-over");
         let mut i = SHELLEXECUTEINFOW {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_NOCLOSEPROCESS,
             lpVerb: w!("runas"),
             lpFile: PCWSTR(file.as_ptr()),
             lpParameters: PCWSTR(params.as_ptr()),
-            nShow: if wait { SW_HIDE.0 } else { SW_SHOWNORMAL.0 },
+            nShow: SW_HIDE.0,
             ..Default::default()
         };
         // SAFETY: the strings outlive the call; the handle is closed once.
@@ -248,10 +294,8 @@ mod imp {
                 return Ok(true);
             }
             let mut code = 0;
-            if wait {
-                WaitForSingleObject(i.hProcess, INFINITE);
-                GetExitCodeProcess(i.hProcess, &mut code)?;
-            }
+            WaitForSingleObject(i.hProcess, INFINITE);
+            GetExitCodeProcess(i.hProcess, &mut code)?;
             CloseHandle(i.hProcess)?;
             if code != 0 {
                 bail!("Windows did not accept the change");
@@ -263,6 +307,159 @@ mod imp {
     pub fn elevated() -> bool {
         // SAFETY: no preconditions.
         unsafe { IsUserAnAdmin().as_bool() }
+    }
+
+    // Full control: Windows lets only programs with administrator rights send
+    // clicks to Task Manager and the like. A scheduled task starts such a copy
+    // without a question each time. That copy must live where only
+    // administrators can change it, or any program could swap it for another.
+    const TASK: &str = "Homewire Host";
+    const VERSION_FILE: &str = "version.txt";
+
+    fn install_dir() -> Result<PathBuf> {
+        // Asked from Windows, not from the environment, which anyone can set.
+        // SAFETY: the string is copied, then freed as documented.
+        unsafe {
+            let p = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None)?;
+            let s = p.to_string();
+            CoTaskMemFree(Some(p.0.cast()));
+            Ok(PathBuf::from(s?).join("Homewire"))
+        }
+    }
+
+    fn installed_exe() -> Result<PathBuf> {
+        Ok(install_dir()?.join("HomewireHost.exe"))
+    }
+
+    fn task(args: &[&str]) -> bool {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        Command::new(format!("{root}\\System32\\schtasks.exe"))
+            .args(args)
+            .args(["/TN", TASK])
+            .creation_flags(NO_WINDOW)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    pub fn full_control() -> bool {
+        installed_exe().is_ok_and(|p| p.exists()) && task(&["/Query"])
+    }
+
+    /// This is the installed copy, and it has its rights.
+    pub fn has_full_control() -> bool {
+        elevated() && matches!((installed_exe(), std::env::current_exe()), (Ok(a), Ok(b)) if a == b)
+    }
+
+    pub fn newer_than_installed() -> bool {
+        let parse = |s: &str| s.trim().split('.').map(|p| p.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+        let old = install_dir().and_then(|d| Ok(std::fs::read_to_string(d.join(VERSION_FILE))?)).unwrap_or_default();
+        parse(env!("CARGO_PKG_VERSION")) > parse(&old)
+    }
+
+    pub fn user() -> String {
+        let v = |k| std::env::var(k).unwrap_or_default();
+        format!("{}\\{}", v("USERDOMAIN"), v("USERNAME"))
+    }
+
+    pub fn install_full_control(user: &str) -> Result<()> {
+        ensure!(!user.is_empty(), "no user given");
+        let (dir, to, from) = (install_dir()?, installed_exe()?, std::env::current_exe()?);
+        std::fs::create_dir_all(&dir)?;
+        if from != to {
+            task(&["/End"]);
+            // A program that still runs cannot be overwritten, but renamed.
+            let old = dir.join("HomewireHost.old.exe");
+            let _ = std::fs::remove_file(&old);
+            if to.exists() {
+                std::fs::rename(&to, &old).context("cannot replace the installed copy")?;
+            }
+            std::fs::copy(&from, &to).context("cannot copy Homewire to Program Files")?;
+        }
+        std::fs::write(dir.join(VERSION_FILE), env!("CARGO_PKG_VERSION"))?;
+        let to = to.to_string_lossy().into_owned();
+        // Tasks run at low priority unless told otherwise.
+        let (ok, text) = powershell_with(
+            "$ErrorActionPreference='Stop'; \
+             $a=New-ScheduledTaskAction -Execute $env:HW_EXE -Argument '--full'; \
+             $p=New-ScheduledTaskPrincipal -UserId $env:HW_USER -LogonType Interactive -RunLevel Highest; \
+             $s=New-ScheduledTaskSettingsSet -MultipleInstances Parallel -Priority 4 -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; \
+             Register-ScheduledTask -TaskName $env:HW_TASK -Action $a -Principal $p -Settings $s -Force | Out-Null; exit 0",
+            &[("HW_EXE", &to), ("HW_USER", user), ("HW_TASK", TASK)],
+        )?;
+        ensure!(ok, "Windows refused the task: {}", text.trim());
+        firewall_rule_for(&to)
+    }
+
+    pub fn remove_full_control() -> Result<()> {
+        ensure!(task(&["/Delete", "/F"]), "Windows did not remove the task");
+        // The copy stays, because it may be running and start at sign-in.
+        Ok(())
+    }
+
+    pub fn start_with_full_control() -> bool {
+        task(&["/Run"])
+    }
+
+    /// True when this program should go on. When another copy is open, it is
+    /// brought to the front instead; but a copy with more rights, or one that
+    /// was asked to `replace`, takes its place.
+    pub fn only_copy(title: &str, replace: bool) -> bool {
+        // SAFETY: strings outlive the calls; the process handle is closed once.
+        unsafe {
+            let Ok(w) = FindWindowW(None, &HSTRING::from(title)) else { return true };
+            let mut pid = 0;
+            GetWindowThreadProcessId(w, Some(&mut pid));
+            if pid == 0 || pid == std::process::id() {
+                return true;
+            }
+            let p = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if let Ok(p) = p {
+                let mut path = [0u16; 1024];
+                let mut n = path.len() as u32;
+                let ours = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut n).is_ok()
+                    && String::from_utf16_lossy(&path[..n as usize]).to_lowercase().contains("homewire");
+                let weaker = elevated() && !process_elevated(p);
+                let gone = ours && (replace || weaker) && TerminateProcess(p, 0).is_ok() && {
+                    WaitForSingleObject(p, 5000);
+                    true
+                };
+                let _ = CloseHandle(p);
+                if gone || !ours {
+                    return true;
+                }
+            }
+            if IsIconic(w).as_bool() {
+                let _ = ShowWindow(w, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(w);
+            false
+        }
+    }
+
+    unsafe fn process_elevated(p: HANDLE) -> bool {
+        // SAFETY: `e` is live and its size is given; the token is closed once.
+        unsafe {
+            let mut t = HANDLE::default();
+            if OpenProcessToken(p, TOKEN_QUERY, &mut t).is_err() {
+                return true;
+            }
+            let mut e = TOKEN_ELEVATION::default();
+            let mut n = 0;
+            let size = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
+            let r = GetTokenInformation(t, TokenElevation, Some(std::ptr::from_mut(&mut e).cast()), size, &mut n);
+            let _ = CloseHandle(t);
+            r.is_ok() && e.TokenIsElevated != 0
+        }
+    }
+
+    /// Start at sign-in keeps working when the program has a new place.
+    pub fn move_autostart_here() {
+        let mut n = 0;
+        // SAFETY: only asks for the size.
+        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_NAME, RRF_RT_REG_SZ, None, None, Some(&mut n)) };
+        if r == ERROR_SUCCESS && !autostart() {
+            let _ = set_autostart(true);
+        }
     }
 
     fn command_line() -> Result<Vec<u16>> {

@@ -35,6 +35,7 @@ pub enum Action {
     /// 0 to 5, or automatic.
     Tier(Option<u8>),
     TaskManager,
+    ShowDesktop,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,9 +53,17 @@ const fn e(code: u8) -> Scan {
 }
 const L_CTRL: Scan = k(0x1d);
 const R_CTRL: Scan = e(0x1d);
-const SCROLL: Scan = k(0x46);
+pub const SCROLL: Scan = k(0x46);
+pub const CAPS: Scan = k(0x3a);
+pub const NUM: Scan = e(0x45);
+
+pub fn lock_key(s: Scan) -> bool {
+    [CAPS, NUM, SCROLL].contains(&s)
+}
+
 const ENTER: Scan = k(0x1c);
 const END: Scan = e(0x4f);
+const HOME: Scan = e(0x47);
 
 /// Keys Ctrl+Shift+Esc, which opens Task Manager.
 pub const TASK_MANAGER: [Scan; 3] = [L_CTRL, k(0x2a), k(0x01)];
@@ -144,6 +153,9 @@ impl Router {
         if s == END {
             // Ctrl+Alt+Del itself always belongs to the laptop's Windows.
             return self.desktop.then_some(Action::TaskManager);
+        }
+        if s == HOME {
+            return self.desktop.then_some(Action::ShowDesktop);
         }
         if !held(k(0x2a), k(0x36)) || s.ext {
             return None;
@@ -245,6 +257,7 @@ mod tests {
         let v = t.at(5, END, true);
         assert_eq!((v.forward, v.action), (false, Some(Action::TaskManager)));
         assert!(!t.at(5, END, false).forward);
+        assert_eq!(t.tap(5, HOME), Some(Action::ShowDesktop));
         t.at(5, k(0x2a), true);
         let v = t.at(5, k(0x10), true);
         assert_eq!((v.forward, v.action), (false, Some(Action::Quit)));

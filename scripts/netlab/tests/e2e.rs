@@ -482,3 +482,16 @@ async fn nothing_reaches_the_desktop_while_the_laptop_has_control() {
     wait("keys again", S * 2, || seen.0.lock().as_slice() == [Injected::Key(A, true), Injected::Key(A, false)]).await.unwrap();
     c.quit().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_laptop_learns_why_clicks_do_nothing() {
+    let r = rig().await;
+    let c = r.client();
+    flowing(&c, 5).await;
+    assert_eq!(*c.s.blocked.lock(), None);
+    *r.platform.blocked.lock() = Some("Taskmgr.exe".into());
+    wait("the reason", S * 2, || c.s.blocked.lock().as_deref() == Some("Taskmgr.exe")).await.unwrap();
+    *r.platform.blocked.lock() = None;
+    wait("the all-clear", S * 2, || c.s.blocked.lock().is_none()).await.unwrap();
+    c.quit().await.unwrap();
+}

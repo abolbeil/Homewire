@@ -6,7 +6,7 @@ use std::sync::Arc;
 use homewire_proto::net::Mac;
 use homewire_proto::telemetry::{Events, HostTelemetry, Logger, Sample};
 use homewire_proto::wire::{
-    Button, CursorShape, DesktopStatus, InputEvent, InputMsg, Pointer, Scan,
+    Button, CursorShape, DesktopStatus, InputEvent, InputMsg, Locks, Pointer, Scan,
 };
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, Notify};
@@ -18,6 +18,7 @@ pub enum Command {
     Viewport(u16, u16),
     LockTier(Option<u8>),
     NextMonitor,
+    ShowDesktop,
     ToggleClipboard,
     Keyframe,
     Reconnect,
@@ -132,6 +133,9 @@ impl InputQueue {
     pub fn wheel(&self, dx: i16, dy: i16) {
         self.event(InputEvent::Wheel { dx, dy });
     }
+    pub fn locks(&self, l: Locks) {
+        self.event(InputEvent::Locks(l));
+    }
     pub fn release_all(&self) {
         self.event(InputEvent::ReleaseAll);
     }
@@ -203,6 +207,8 @@ pub struct Shared {
     pub sample: Mutex<Sample>,
     pub host: Mutex<HostTelemetry>,
     pub status: Mutex<DesktopStatus>,
+    /// Why the host's Windows discards our input, if it does.
+    pub blocked: Mutex<Option<String>>,
     pub cursor: Mutex<CursorState>,
     pub picture: Mutex<Option<Picture>>,
     /// Returned picture buffers, so the decoder does not allocate per frame.
@@ -241,6 +247,7 @@ impl Shared {
             sample: Mutex::default(),
             host: Mutex::default(),
             status: Mutex::default(),
+            blocked: Mutex::default(),
             cursor: Mutex::new(CursorState {
                 shape: None,
                 shape_version: 0,

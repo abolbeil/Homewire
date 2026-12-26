@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::net::Link;
 use crate::telemetry::HostTelemetry;
 
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 pub const MAX_CONTROL: usize = 2 << 20;
 pub const MAX_CLIPBOARD: usize = 1 << 20;
 pub const MAX_FRAME: usize = 16 << 20;
@@ -38,6 +38,8 @@ pub enum ClientMsg {
     Clipboard(String),
     ClipboardEnabled(bool),
     Bye,
+    /// Minimise everything: the way out of a window that ignores the laptop.
+    ShowDesktop,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,6 +59,9 @@ pub enum HostMsg {
         reason: String,
     },
     Bye(String),
+    /// Why the desktop's Windows discards the laptop's input, or that it does
+    /// not any more.
+    InputBlocked(Option<String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,6 +141,15 @@ pub enum InputEvent {
     Wheel { dx: i16, dy: i16 },
     Key(Scan, bool),
     ReleaseAll,
+    /// The state of the laptop's lock keys, which the desktop follows.
+    Locks(Locks),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Locks {
+    pub caps: bool,
+    pub num: bool,
+    pub scroll: bool,
 }
 
 /// Carries the pointer as well, so a click lands where the user saw it even
