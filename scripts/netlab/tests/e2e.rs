@@ -103,6 +103,47 @@ async fn pairing_works_once_and_rejects_wrong_codes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn comparing_digits_pairs_only_when_both_agree() {
+    use homewire_host::pair::{compare, CompareEvent};
+    let (hd, cd) = (temp_dir("ch"), temp_dir("cc"));
+    let (h, _) = Identity::load_or_create(&hd, "h").unwrap();
+    let (c, _) = Identity::load_or_create(&cd, "c").unwrap();
+    let (ht, ct) = (TrustStore::new(&hd), TrustStore::new(&cd));
+    let at: std::net::SocketAddr = "127.0.0.1:47971".parse().unwrap();
+    let (etx, mut erx) = tokio::sync::mpsc::channel(8);
+    let (dtx, drx) = tokio::sync::mpsc::channel(8);
+    let host = {
+        let (h, ht) = (h.clone(), ht.clone());
+        tokio::spawn(async move { compare(&h, &[at], &ht, "desk", S * 30, etx, drx).await })
+    };
+    sleep(MS * 200).await;
+    for (laptop_says, desktop_says) in [(false, true), (true, false), (true, true)] {
+        let (stx, srx) = tokio::sync::oneshot::channel();
+        let (atx, arx) = tokio::sync::oneshot::channel();
+        let task = {
+            let (c, ct) = (c.clone(), ct.clone());
+            tokio::spawn(async move {
+                homewire_client::pair::compare(&c, &ct, at, "lap", |n, d| { let _ = stx.send((n, d)); }, arx).await
+            })
+        };
+        let (name, digits) = srx.await.unwrap();
+        assert_eq!(name, "desk");
+        assert_eq!(erx.recv().await.unwrap(), CompareEvent::Show { name: "lap".into(), digits });
+        let _ = atx.send(laptop_says);
+        dtx.send(desktop_says).await.unwrap();
+        let got = task.await.unwrap().unwrap_or(None);
+        let both = laptop_says && desktop_says;
+        assert_eq!(got.is_some(), both);
+        let want = if both { CompareEvent::Paired { name: "lap".into() } } else { CompareEvent::Withdrawn };
+        assert_eq!(erx.recv().await.unwrap(), want);
+        assert_eq!((ht.contains(&c.fingerprint()), ct.contains(&h.fingerprint())), (both, both));
+    }
+    host.await.unwrap().unwrap();
+    std::fs::remove_dir_all(hd).unwrap();
+    std::fs::remove_dir_all(cd).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn address_change_does_not_disconnect() {
     let r = rig().await;
     let c = r.client();

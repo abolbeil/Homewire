@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use homewire_proto::cc::LanCc;
+use homewire_proto::discover::{Offer, Responder};
 use homewire_proto::identity::{ct_eq, random, Fingerprint, Identity, TrustStore};
 use homewire_proto::net::{is_lan, lan_interfaces, link_for};
 use homewire_proto::proc::CpuMeter;
@@ -20,7 +21,7 @@ use homewire_proto::wire::{
     self, ClientMsg, Dgram, Feedback, HostMsg, InputMsg, Token, Welcome, MAX_CLIPBOARD,
     PROTOCOL_VERSION,
 };
-use homewire_proto::now_us;
+use homewire_proto::{now_us, DEFAULT_FIND_PORT};
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -49,6 +50,8 @@ pub struct HostConfig {
     pub resume_for: Duration,
     /// Print events to the console.
     pub echo: bool,
+    /// Given when the caller answers searches itself.
+    pub offer: Option<Arc<Offer>>,
 }
 
 impl HostConfig {
@@ -66,8 +69,20 @@ impl HostConfig {
             rotate_every: Duration::from_secs(600),
             resume_for: Duration::from_secs(120),
             echo: false,
+            offer: None,
         }
     }
+}
+
+/// Who is connected and how it goes, for the desktop app.
+#[derive(Clone, Debug, Default)]
+pub struct Peer {
+    pub name: String,
+    pub address: String,
+    pub since_unix_ms: u64,
+    pub rtt_ms: f32,
+    pub sent_mbps: f32,
+    pub telemetry: HostTelemetry,
 }
 
 struct Session {
@@ -95,12 +110,15 @@ struct Shared {
     failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
     events: Events,
     sessions_resumed: AtomicU64,
+    peer: Mutex<Option<(u64, Peer)>>,
+    offer: Arc<Offer>,
 }
 
 pub struct Host {
     s: Arc<Shared>,
     stop: watch::Sender<bool>,
     main: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    _responder: Option<Responder>,
 }
 
 /// A frame unconfirmed for this long is stuck, not merely on its way.
@@ -118,6 +136,17 @@ impl Host {
         let id = Identity::load(&cfg.dir)?;
         let trust = TrustStore::new(&cfg.dir);
         let events = Events::new(None, cfg.echo);
+        let offer = cfg.offer.clone().unwrap_or_else(|| {
+            Arc::new(Offer {
+                fingerprint: id.fingerprint(),
+                name: cfg.name.clone(),
+                sharing: 0.into(),
+                pairing: 0.into(),
+            })
+        });
+        // An offer from outside comes with its own responder.
+        let responder = (cfg.offer.is_none() && !cfg.allow_loopback)
+            .then(|| Responder::start(DEFAULT_FIND_PORT, false, offer.clone()));
         let s = Arc::new(Shared {
             trust: trust.clone(),
             pipeline: Pipeline::start(platform.clone(), cfg.monitor, events.clone()),
@@ -130,6 +159,8 @@ impl Host {
             failures: Mutex::default(),
             events,
             sessions_resumed: AtomicU64::new(0),
+            peer: Mutex::new(None),
+            offer: offer.clone(),
             cfg,
         });
         // The verifier only sees "allowed or not"; the list is read each time.
@@ -145,7 +176,8 @@ impl Host {
                 s.cfg.port
             );
         }
-        Ok(Self { s, stop, main: Mutex::new(Some(main)) })
+        s.offer.sharing.store(s.cfg.port, Relaxed);
+        Ok(Self { s, stop, main: Mutex::new(Some(main)), _responder: responder })
     }
 
     pub fn addrs(&self) -> Vec<SocketAddr> {
@@ -174,7 +206,20 @@ impl Host {
     pub async fn stop(self) {
         self.shutdown().await;
     }
+    pub fn locked(&self) -> bool {
+        self.s.locked.load(Relaxed)
+    }
+    pub fn peer(&self) -> Option<Peer> {
+        self.s.peer.lock().as_ref().map(|p| p.1.clone())
+    }
+    /// Ends the current session without locking. The laptop may come back.
+    pub fn disconnect(&self) {
+        if let Some((_, c)) = self.s.session.lock().take().and_then(|x| x.conn) {
+            c.close(close::BUSY.into(), b"");
+        }
+    }
     pub async fn shutdown(&self) {
+        self.s.offer.sharing.store(0, Relaxed);
         self.stop.send_replace(true);
         let main = self.main.lock().take();
         if let Some(m) = main {
@@ -317,6 +362,11 @@ impl Drop for Attached<'_> {
     fn drop(&mut self) {
         self.s.pipeline.detach(self.conn);
         self.s.input.detach(self.conn);
+        let mut p = self.s.peer.lock();
+        if p.as_ref().is_some_and(|p| p.0 == self.conn) {
+            *p = None;
+        }
+        drop(p);
         let mut g = self.s.session.lock();
         if let Some(x) = g.as_mut() {
             if x.conn.as_ref().is_some_and(|(i, _)| *i == self.conn) {
@@ -422,6 +472,15 @@ async fn serve(s: &Arc<Shared>, conn: &quinn::Connection) -> Result<()> {
         format!("{} {who} from {}", if resumed { "resumed" } else { "started" }, conn.remote_address()),
     );
     s.input.attach(conn_id);
+    *s.peer.lock() = Some((
+        conn_id,
+        Peer {
+            name: homewire_proto::compare::clean_name(&name),
+            address: conn.remote_address().ip().to_string(),
+            since_unix_ms: homewire_proto::telemetry::unix_ms(),
+            ..Default::default()
+        },
+    ));
 
     let live = Arc::new(Live {
         viewport: Mutex::new((viewport.0.into(), viewport.1.into())),
@@ -719,7 +778,7 @@ async fn tick(
         if encoded > 0 {
             encode_ms = (now.2 - last.2) as f32 / encoded as f32 / 1000.0;
         }
-        let kbps = (now.3 - last.3) as f32 * 8.0 / 250.0;
+        let sent_kbps = (now.3 - last.3) as f32 * 8.0 / 250.0;
         let withheld = (now.4 - last.4) as u32;
         last = now;
         if conn.remote_address() != address {
@@ -735,7 +794,7 @@ async fn tick(
             let input = (heard.elapsed() < Duration::from_millis(400)).then_some(AbrInput {
                 queue_ms,
                 skipped: skipped / (skipped + encoded as f32).max(1.0),
-                sent_kbps: kbps,
+                sent_kbps,
                 withheld,
                 frames: encoded as u32,
                 decode_ms: f.decode_us as f32 / 1000.0,
@@ -758,7 +817,7 @@ async fn tick(
         let (capture_backend, encoder) = s.pipeline.names();
         let (tier, kbps, tier_name) =
             with_abr(&s, conn_id, |a| (a.tier(), a.kbps(), a.label())).unwrap_or_default();
-        out.send(HostMsg::Telemetry(Box::new(HostTelemetry {
+        let tel = HostTelemetry {
             capture_backend,
             encoder,
             link: conn.local_ip().map(link_for).unwrap_or_default(),
@@ -772,8 +831,14 @@ async fn tick(
             target_kbps: kbps,
             cpu: cpu.sample(),
             capture_restarts: n.restarts.load(Relaxed),
-        })))
-        .await?;
+        };
+        if let Some((_, p)) = s.peer.lock().as_mut().filter(|p| p.0 == conn_id) {
+            p.address = conn.remote_address().ip().to_string();
+            p.rtt_ms = rtt;
+            p.sent_mbps = sent_kbps / 1000.0;
+            p.telemetry = tel.clone();
+        }
+        out.send(HostMsg::Telemetry(Box::new(tel))).await?;
 
         if step % 4 == 0 && !s.trust.contains(&fp) {
             *s.session.lock() = None;

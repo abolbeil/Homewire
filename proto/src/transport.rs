@@ -227,10 +227,24 @@ pub fn server_config(
 }
 
 pub fn client_config(id: &Identity, alpn: &[u8], pin: Fingerprint) -> Result<quinn::ClientConfig> {
+    client_config_with(id, alpn, move |f| ct_eq(&f.0, &pin.0))
+}
+
+/// Accepts any certificate. Only for pairing by comparison, where the people
+/// at both screens do the check.
+pub fn client_config_unpinned(id: &Identity) -> Result<quinn::ClientConfig> {
+    client_config_with(id, crate::compare::ALPN_COMPARE, |_| true)
+}
+
+fn client_config_with(
+    id: &Identity,
+    alpn: &[u8],
+    allow: impl Fn(&Fingerprint) -> bool + Send + Sync + 'static,
+) -> Result<quinn::ClientConfig> {
     let mut tls = rustls::ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous() // rustls' name for "custom verifier"; ours pins the exact certificate
-        .with_custom_certificate_verifier(verifier(Box::new(move |f| ct_eq(&f.0, &pin.0))))
+        .with_custom_certificate_verifier(verifier(Box::new(allow)))
         .with_client_auth_cert(vec![id.cert.clone()], id.private_key())
         .context("the identity certificate and key do not match")?;
     tls.alpn_protocols = vec![alpn.to_vec()];

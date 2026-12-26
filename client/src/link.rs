@@ -15,9 +15,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
 use homewire_proto::clip::{Clip, SystemClip};
+use homewire_proto::discover::search;
 use homewire_proto::identity::{Fingerprint, Identity};
 use homewire_proto::net::{is_lan, link_for, route_source, Link};
-use homewire_proto::now_us;
+use homewire_proto::{now_us, DEFAULT_FIND_PORT};
 use homewire_proto::proc::{cores, rss_bytes, CpuMeter};
 use homewire_proto::telemetry::{unix_ms, Rate, Sample};
 use homewire_proto::transport::{client_config, client_endpoint, close, move_to_new_socket, describe, ALPN_STREAM};
@@ -166,6 +167,17 @@ pub async fn run(
                 }
                 Err(End::Quit(_)) => break 'outer Ok(()),
             };
+            // The desktop may have a new address by now; ask the network.
+            if cfg.learn_addrs && attempt >= 2 {
+                for f in search(DEFAULT_FIND_PORT, &[cfg.pin], false, Duration::from_millis(400)).await {
+                    let a = SocketAddr::new(f.ip, f.port);
+                    if f.known.is_some() && f.port != 0 && !known.contains(&a) && known.len() < 16 {
+                        s.events.push("link", format!("found the desktop at {a}"));
+                        known.push(a);
+                        attempt = 0;
+                    }
+                }
+            }
             publish_idle(&s, &t);
             // Commands given during the pause are handled by the next attempt.
             sleep(wait).await;

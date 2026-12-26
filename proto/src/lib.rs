@@ -3,6 +3,8 @@
 
 pub mod cc;
 pub mod clip;
+pub mod compare;
+pub mod discover;
 pub mod identity;
 pub mod net;
 mod plain_udp;
@@ -22,3 +24,4 @@ pub fn now_us() -> u64 {
 
 pub const DEFAULT_PORT: u16 = 47990;
 pub const DEFAULT_PAIR_PORT: u16 = 47991;
+pub const DEFAULT_FIND_PORT: u16 = 47993;
