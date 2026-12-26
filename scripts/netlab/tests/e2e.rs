@@ -286,22 +286,25 @@ async fn key_and_token_rotation_is_invisible() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_narrow_link_lowers_quality_instead_of_building_delay() {
+async fn a_narrow_link_stays_smooth_and_current() {
     let r = Rig::new(TestPlatform::new(1280, 720), |_| {}).await.unwrap();
     let c = r.client();
     flowing(&c, 20).await;
     r.proxy.set(Impairment { kbps: 2_500, queue_ms: 500, delay_ms: 2.0, ..Default::default() });
-    wait("lower quality", S * 20, || c.sample().target_kbps < 4_000).await.unwrap_or_else(|e| panic!("{e} {:#?} {:#?}", c.sample(), r.proxy.stats()));
-    sleep(S * 8).await;
-    let mut worst: f32 = 0.0;
-    for _ in 0..20 {
-        sleep(MS * 100).await;
+    // How quality gives way is the controller's business (its own tests cover
+    // that). What counts: the stream fits, stays smooth and stays current.
+    sleep(S * 12).await;
+    let (from, start, mut worst) = (c.stamps().0, Instant::now(), 0f32);
+    while start.elapsed() < S * 5 {
+        sleep(MS * 50).await;
         worst = worst.max(c.sample().latency_ms);
     }
+    let fps = (c.stamps().0 - from) as f64 / start.elapsed().as_secs_f64();
     let x = c.sample();
-    println!("worst delay {worst} ms, {} at {:.1} fps, rtt {:.0}", x.tier_name, x.decode_fps, x.rtt_ms);
-    assert!(worst < 900.0, "{worst}");
-    assert!(x.decode_fps > 3.0);
+    println!("worst delay {worst} ms, {} at {fps:.1} fps, {:.2} Mbps", x.tier_name, x.recv_mbps);
+    assert!(worst < 400.0, "{worst}");
+    assert!(fps > 10.0, "{fps}");
+    assert!(x.recv_mbps < 2.6, "{}", x.recv_mbps);
     assert_eq!((x.disconnects, c.stamps().1), (0, 0));
     c.quit().await.unwrap();
 }
