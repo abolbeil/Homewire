@@ -221,10 +221,11 @@ impl Host {
         let open = x.conn.is_none() && x.expires.is_some_and(|e| e > Instant::now());
         open.then(|| x.name.clone())
     }
-    /// Ends the current session without locking. The laptop may come back.
+    /// Ends the current session. The laptop may connect again, but does not
+    /// do so by itself.
     pub fn disconnect(&self) {
         if let Some((_, c)) = self.s.session.lock().take().and_then(|x| x.conn) {
-            c.close(close::BUSY.into(), b"");
+            c.close(close::ENDED.into(), b"");
         }
     }
     pub async fn shutdown(&self) {

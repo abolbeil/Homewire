@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use homewire_app::settings::{load, save, Appearance, HostSettings, HEIGHTS, MBITS};
-use homewire_app::{characters, computer_name, duration_words, folder, loopback, model, quality_words, system, Check, HostWindow, Known, Theme};
+use homewire_app::{characters, computer_name, delay_words, duration_words, encoder_words, folder, loopback, model, quality_words, system, Check, HostWindow, Known, Theme};
 use homewire_host::abr::Limits;
 use homewire_host::pair::{compare, CompareEvent};
 use homewire_host::platform::Platform;
@@ -365,10 +365,10 @@ fn update(ui: &HostWindow, app: &App) {
                 ui.set_since(duration_words(unix_ms().saturating_sub(p.since_unix_ms) / 1000).into());
                 // A still screen sends nothing; "0" would look like a fault.
                 ui.set_fps(if t.encode_fps < 1.0 { "Still picture".into() } else { format!("{:.0}", t.encode_fps).into() });
-                ui.set_delay(format!("{:.0} ms", p.rtt_ms).into());
+                ui.set_delay(delay_words(p.rtt_ms).into());
                 ui.set_traffic(format!("{:.1} Mbit/s", p.sent_mbps).into());
                 ui.set_quality(quality_words(&t.tier_name).into());
-                ui.set_encoder(t.encoder.as_str().into());
+                ui.set_encoder(encoder_words(&t.encoder).into());
             } else if let Some(n) = h.waiting_for() {
                 state = "away";
                 ui.set_laptop(n.into());

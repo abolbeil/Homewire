@@ -1,4 +1,4 @@
-import { ScrollView, LineEdit } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { Txt, Soft, Title, Head, Icon, Btn, Look, Switch, Choice, Setting, Fact, Tab, ThemeButton, House, Wire, Note, Digits, Sheet } from "parts.slint";
 
@@ -133,13 +133,13 @@ export component ClientWindow inherits Window {
                     if state == "connected": HorizontalLayout { spacing: 8px; alignment: start;
                         Btn { icon: Icons.full; text: "Full screen"; on: root.fullscreen; clicked => { root.control("fullscreen"); } }
                         Btn { icon: Icons.screens; text: "Next screen"; clicked => { root.control("monitor"); } }
-                        Btn { icon: Icons.clip; text: root.clip-on ? "Clipboard on" : "Clipboard off"; on: root.clip-on; clicked => { root.control("clipboard"); } }
+                        Btn { icon: Icons.clip; text: "Clipboard"; on: root.clip-on; clicked => { root.control("clipboard"); } }
                         Btn { icon: Icons.mouse; text: "Capture mouse"; on: root.mouse; clicked => { root.control("mouse"); } }
                         Btn { icon: Icons.chart; text: "Numbers"; on: root.overlay; clicked => { root.control("overlay"); } }
                         Btn { icon: Icons.refresh; text: "Refresh"; clicked => { root.control("refresh"); } }
                     }
                     if root.drops != "" && (state == "connected" || state == "reconnecting"): Soft { text: root.drops; font-size: 14px; }
-                    if state != "idle": Rectangle { vertical-stretch: 1; }
+                    if state != "idle" || root.desktops.length == 0: Rectangle { vertical-stretch: 1; }
                 }
             }
 
@@ -166,7 +166,7 @@ export component ClientWindow inherits Window {
             }
 
             if root.page == 2: VerticalLayout {
-                padding: 36px; spacing: 10px;
+                padding: 36px; spacing: 10px; alignment: start;
                 Title { text: "Shortcuts"; }
                 Soft { text: "In the picture window, hold these three and press one more key."; font-size: 16px; }
                 HorizontalLayout { alignment: start; spacing: 8px; padding-top: 6px; padding-bottom: 12px;
@@ -213,7 +213,11 @@ export component ClientWindow inherits Window {
             for n in root.nearby: Setting { title: n.name; detail: n.address; Btn { look: Look.primary; text: root.adding == "busy" ? "Asking" : "Pair"; enabled: root.adding == "search"; clicked => { root.add-pick(n.address); } } }
             HorizontalLayout { spacing: 10px;
                 VerticalLayout { alignment: center; Txt { text: "Or type its address"; } }
-                addr := LineEdit { placeholder-text: "192.168.1.20"; horizontal-stretch: 1; height: 40px; accepted(t) => { if (t != "") { root.add-pick(t); } } }
+                Rectangle { horizontal-stretch: 1; height: 40px; border-radius: 9px; background: Theme.field; border-width: addr.has-focus ? 2px : 1px; border-color: addr.has-focus ? Theme.act : Theme.line;
+                    if addr.text == "": Soft { x: 12px; text: "192.168.1.20"; }
+                    addr := TextInput { x: 12px; width: parent.width - 24px; height: 100%; vertical-alignment: center; single-line: true; color: Theme.ink; font-size: 16px; font-family: Theme.font; selection-background-color: Theme.act; selection-foreground-color: Theme.on-act;
+                        accessible-label: "Address of the desktop";
+                        accepted => { if (self.text != "") { root.add-pick(self.text); } } } }
                 Btn { text: "Pair"; enabled: addr.text != "" && root.adding == "search"; clicked => { root.add-pick(addr.text); } }
             }
             HorizontalLayout { alignment: end; Btn { text: "Cancel"; clicked => { root.add-cancel(); } } }

@@ -62,6 +62,8 @@ struct LinkSettings {
 enum End {
     Quit(bool),
     Lost(String),
+    /// Somebody at the desktop ended it.
+    Ended,
     /// The host said no; retrying quickly is pointless.
     Refused(String),
 }
@@ -165,7 +167,7 @@ pub async fn run(
                     }
                     Duration::from_millis(50)
                 }
-                Err(End::Quit(_)) => break 'outer Ok(()),
+                Err(End::Quit(_) | End::Ended) => break 'outer Ok(()),
             };
             // The desktop may have a new address by now; ask the network.
             if cfg.learn_addrs && attempt >= 2 {
@@ -221,6 +223,10 @@ pub async fn run(
             End::Quit(panic) => {
                 s.events.push("link", if panic { "panic disconnect" } else { "closed by the user" });
                 break Ok(());
+            }
+            End::Ended => {
+                s.events.push("link", "ended at the desktop");
+                break Err(anyhow::anyhow!("ended at the desktop"));
             }
             End::Lost(why) | End::Refused(why) => {
                 t.disconnects += 1;
@@ -447,6 +453,7 @@ async fn live(
                 }
             },
             e = conn.closed() => break match &e {
+                quinn::ConnectionError::ApplicationClosed(c) if c.error_code.into_inner() as u32 == close::ENDED => End::Ended,
                 quinn::ConnectionError::ApplicationClosed(c)
                     if matches!(c.error_code.into_inner() as u32, close::LOCKED | close::REVOKED | close::SUPERSEDED) =>
                 {
@@ -454,14 +461,14 @@ async fn live(
                 }
                 _ => End::Lost(describe(&e)),
             },
-            r = tasks.join_next() => break End::Lost(match r {
+            r = tasks.join_next() => break if ended(&conn) { End::Ended } else { End::Lost(match r {
                 Some(Ok(Err(e))) => match conn.close_reason() {
                     Some(c) => describe(&c),
                     None => format!("{e:#}"),
                 },
                 Some(Err(e)) => format!("internal error: {e}"),
                 _ => "stream ended".into(),
-            }),
+            }) },
             Some(m) = input.recv() => {
                 // Several events in one write keep a fast typist's keys in one packet.
                 let mut buf = Vec::new();
@@ -596,6 +603,10 @@ async fn live(
     };
     tasks.shutdown().await;
     (end, heard)
+}
+
+fn ended(c: &quinn::Connection) -> bool {
+    matches!(c.close_reason(), Some(quinn::ConnectionError::ApplicationClosed(c)) if c.error_code.into_inner() as u32 == close::ENDED)
 }
 
 fn share_clipboard(s: &Shared, clip: &mut Option<Box<dyn Clip>>, out: &mpsc::Sender<ClientMsg>) {

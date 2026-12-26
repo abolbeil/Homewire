@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use homewire_app::settings::{load, save, Appearance, ClientSettings, SavedDesktop};
-use homewire_app::{characters, computer_name, folder, loopback, model, quality_words, system, when_words, ClientWindow, Desktop, Nearby, Theme};
+use homewire_app::{characters, computer_name, delay_words, folder, loopback, model, quality_words, system, when_words, ClientWindow, Desktop, Nearby, Theme};
 use homewire_client::viewer::{self, Control, Report, Viewer};
 use homewire_proto::discover::search;
 use homewire_proto::identity::{Fingerprint, Identity, TrustStore};
@@ -308,7 +308,11 @@ fn update(ui: &ClientWindow, app: &Arc<App>) {
     let Some(r) = g.as_mut() else { return };
     if let Ok(Some(status)) = r.child.try_wait() {
         let why = r.errors.lock().lines().last().unwrap_or_default().to_string();
-        ui.set_message(if status.success() || why.is_empty() { "".into() } else { format!("The picture window closed: {why}").into() });
+        ui.set_message(if status.success() || why.is_empty() {
+            "".into()
+        } else if why.contains("ended at the desktop") {
+            format!("{} ended the connection.", r.name).into()
+        } else { format!("The picture window closed: {why}").into() });
         ui.set_state("idle".into());
         *g = None;
         drop(g);
@@ -338,7 +342,7 @@ fn update(ui: &ClientWindow, app: &Arc<App>) {
         _ => "your network".into(),
     });
     ui.set_fps(if up && x.decode_fps < 1.0 { "Still picture".into() } else { format!("{:.0}", x.decode_fps).into() });
-    ui.set_delay(if up { format!("{:.0} ms", x.rtt_ms).into() } else { "No answer".into() });
+    ui.set_delay(if up { delay_words(x.rtt_ms).into() } else { "No answer".into() });
     ui.set_traffic(format!("{:.1} Mbit/s", x.recv_mbps).into());
     ui.set_quality(quality_words(&x.tier_name).into());
     ui.set_cpu(format!("{:.0}%", x.client_cpu / homewire_proto::proc::cores() as f32).into());
@@ -348,7 +352,9 @@ fn update(ui: &ClientWindow, app: &Arc<App>) {
         d.push(plural(x.migrations, "switch between networks without a break", "switches between networks without a break"));
     }
     if x.disconnects > 0 {
-        d.push(format!("{}, the last for {:.1} s", plural(x.disconnects, "interruption", "interruptions"), x.last_outage_ms / 1000.0));
+        let n = plural(x.disconnects, "interruption", "interruptions");
+        // While one is going on, its length is not known.
+        d.push(if up { format!("{n}, the last for {:.1} s", x.last_outage_ms / 1000.0) } else { n });
     }
     ui.set_drops(if d.is_empty() { "".into() } else { (d.join(". ") + ".").into() });
     ui.set_tier(rep.tier_lock.map_or(0, |t| i32::from(t) + 1));

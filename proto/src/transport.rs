@@ -37,6 +37,8 @@ pub mod close {
     pub const LINK_LOST: u32 = 6;
     pub const LOCKED: u32 = 7;
     pub const SHUTDOWN: u32 = 8;
+    /// Somebody at the desktop ended this session; do not come back unasked.
+    pub const ENDED: u32 = 9;
 
     pub fn name(code: u64) -> &'static str {
         match code as u32 {
@@ -49,6 +51,7 @@ pub mod close {
             LINK_LOST => "link went silent",
             LOCKED => "host is locked by its kill switch",
             SHUTDOWN => "host is shutting down",
+            ENDED => "ended at the desktop",
             _ => "unknown reason",
         }
     }

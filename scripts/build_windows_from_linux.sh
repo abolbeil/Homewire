@@ -19,5 +19,6 @@ if ! rustup target list --installed 2>/dev/null | grep -q $T; then
 fi
 cargo build --release --locked --workspace --target $T "${EXTRA[@]}"
 mkdir -p dist/windows
-cp target/$T/release/{homewire-host,homewire-client,hwnet}.exe dist/windows/
+cp target/$T/release/{HomewireHost,HomewireClient,hwnet}.exe dist/windows/ 2>/dev/null ||
+  { echo 'some programs were not built'; exit 1; }
 ls -l dist/windows

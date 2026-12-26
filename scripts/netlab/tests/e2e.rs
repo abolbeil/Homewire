@@ -263,6 +263,29 @@ async fn both_kill_switches_work() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ending_a_session_at_the_desktop_is_final() {
+    let r = rig().await;
+    let h = r.host.as_ref().unwrap();
+    let c = r.client();
+    flowing(&c, 5).await;
+    assert_eq!(h.peer().unwrap().name, "test client");
+    r.proxy.set(Impairment { down: true, ..Default::default() });
+    wait("away", S * 6, || h.peer().is_none()).await.unwrap();
+    assert_eq!(h.waiting_for().as_deref(), Some("test client"));
+    r.proxy.set(Impairment::default());
+    flowing(&c, 5).await;
+    assert!(h.waiting_for().is_none());
+    h.disconnect();
+    let e = tokio::time::timeout(S * 2, c.task).await.unwrap().unwrap();
+    assert!(e.unwrap_err().to_string().contains("ended at the desktop"));
+    let c = r.client();
+    flowing(&c, 5).await;
+    c.quit().await.unwrap();
+    sleep(MS * 300).await;
+    assert!(h.peer().is_none() && h.waiting_for().is_none(), "leaving on purpose keeps nothing open");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn clipboard_only_flows_while_enabled() {
     let r = rig().await;
     let c = r.client();

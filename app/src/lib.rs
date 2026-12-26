@@ -27,6 +27,15 @@ pub fn quality_words(tier: &str) -> String {
     format!("{size}, {}", fps.replace("fps", " fps"))
 }
 
+/// Network delay; below half a millisecond "0 ms" would look broken.
+pub fn delay_words(ms: f32) -> String {
+    if ms < 1.0 { "Under 1 ms".into() } else { format!("{ms:.0} ms") }
+}
+
+pub fn encoder_words(e: &str) -> String {
+    if e.contains("CPU") { "the processor".into() } else { format!("the graphics card, {e}") }
+}
+
 pub fn computer_name() -> String {
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
