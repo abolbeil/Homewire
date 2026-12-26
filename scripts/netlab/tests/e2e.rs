@@ -306,6 +306,29 @@ async fn a_narrow_link_lowers_quality_instead_of_building_delay() {
     c.quit().await.unwrap();
 }
 
+/// Asking for keyframes too eagerly once froze the picture for five seconds at
+/// a time: each large keyframe delayed the next.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_collapsing_link_does_not_freeze_the_picture() {
+    let r = Rig::new(TestPlatform::new(1280, 720), |_| {}).await.unwrap();
+    let c = r.client();
+    flowing(&c, 60).await;
+    r.proxy.set(Impairment { loss: 8.0, delay_ms: 8.0, jitter_ms: 25.0, kbps: 6_000, ..Default::default() });
+    let (mut seen, mut since, mut worst) = (c.stamps().0, Instant::now(), Duration::ZERO);
+    let end = Instant::now() + S * 15;
+    while Instant::now() < end {
+        sleep(MS * 10).await;
+        if c.stamps().0 != seen {
+            (seen, since) = (c.stamps().0, Instant::now());
+        }
+        worst = worst.max(since.elapsed());
+    }
+    println!("longest freeze {worst:?}");
+    assert!(worst < MS * 2500, "{worst:?}");
+    assert_eq!(c.stamps().1, 0);
+    c.quit().await.unwrap();
+}
+
 /// The host pauses when confirmations stop. Losing them must only ever cost a
 /// moment, however unlucky the pattern.
 #[tokio::test(flavor = "multi_thread")]

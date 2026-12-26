@@ -69,6 +69,9 @@ pub struct Totals {
     pub switch_max_ms: f64,
     /// Mean frames per second shown in each phase, worst round.
     pub fps_by_phase_worst: std::collections::BTreeMap<String, f64>,
+    /// Longest time without a new picture while the link was up.
+    pub longest_freeze_ms: f64,
+    pub freezes_over_1s: u32,
     pub latency_median_ms: f64,
     pub latency_p95_ms: f64,
     pub both_ends_cpu_pct_of_one_core: f32,
@@ -141,7 +144,17 @@ pub async fn run(minutes: f64, size: (u32, u32), mut say: impl FnMut(String)) ->
             }
             let (f0, t0) = (frames(), Instant::now());
             let end = t0 + Duration::from_secs(p.secs);
+            let (mut seen, mut since, mut long) = (frames(), Instant::now(), false);
             while Instant::now() < end && start.elapsed() < limit {
+                if frames() != seen {
+                    (seen, since, long) = (frames(), Instant::now(), false);
+                }
+                let gap = since.elapsed().as_secs_f64() * 1000.0;
+                t.longest_freeze_ms = t.longest_freeze_ms.max(gap);
+                if gap > 1000.0 && !long {
+                    long = true;
+                    t.freezes_over_1s += 1;
+                }
                 // A user who keeps working.
                 n += 1;
                 c.s.input.move_rel(n % 7 - 3, n % 5 - 2);

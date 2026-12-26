@@ -1,6 +1,6 @@
 //! Listens on LAN addresses, authenticates the client and runs its session.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -103,6 +103,8 @@ pub struct Host {
     main: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
+/// A frame unconfirmed for this long is stuck, not merely on its way.
+const STUCK: Duration = Duration::from_millis(250);
 const MAX_FAILURES: u32 = 10;
 const FAILURE_WINDOW: Duration = Duration::from_secs(60);
 
@@ -455,15 +457,31 @@ async fn serve(s: &Arc<Shared>, conn: &quinn::Connection) -> Result<()> {
         Ok(())
     });
     {
-        let c = conn.clone();
+        let (s, c) = (s.clone(), conn.clone());
         tasks.spawn(async move {
+            // Frames sent and not confirmed, so they can still be called off.
+            let mut open: VecDeque<(u64, Instant, quinn::SendStream)> = VecDeque::new();
             while let Some(f) = frames.recv().await {
+                let acked = s.pipeline.counters().acked.load(Relaxed);
+                while open.front().is_some_and(|(id, ..)| *id <= acked && !f.header.key) {
+                    open.pop_front();
+                }
+                if f.header.key {
+                    // This picture replaces everything before it. Frames that
+                    // are stuck would only compete with it for a slow link.
+                    for (_, sent, mut st) in open.drain(..) {
+                        if sent.elapsed() > STUCK {
+                            let _ = st.reset(0u32.into());
+                        }
+                    }
+                }
                 let mut st = c.open_uni().await?;
                 // Control and input replies go first.
                 let _ = st.set_priority(-1);
                 st.write_all(&wire::frame_prefix(&f.header)).await?;
                 st.write_all(&f.data).await?;
                 let _ = st.finish();
+                open.push_back((f.header.id, Instant::now(), st));
             }
             bail!("video pipeline stopped")
         });

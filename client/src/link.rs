@@ -35,6 +35,8 @@ use crate::shared::{Command, Shared, Wake};
 /// The host answers pings ten times a second, so this much silence means the
 /// path is dead.
 const SILENCE: Duration = Duration::from_millis(1200);
+/// How long to wait for a missing frame before asking for a keyframe.
+const FIRST_PATIENCE: Duration = Duration::from_secs(2);
 const SUSPICIOUS: Duration = Duration::from_millis(400);
 
 pub struct LinkConfig {
@@ -616,6 +618,7 @@ async fn frames(
     let mut order = Reorder::default();
     let mut dropped = 0;
     let mut stalled: Option<Instant> = None;
+    let mut patience = FIRST_PATIENCE;
     let mut check = interval(Duration::from_millis(200));
     loop {
         let raw = tokio::select! {
@@ -635,8 +638,13 @@ async fn frames(
             },
             _ = check.tick() => {
                 stalled = if order.waiting() { stalled.or(Some(Instant::now())) } else { None };
-                if stalled.is_some_and(|x| x.elapsed() > Duration::from_millis(500)) {
-                    stalled = None; // give the answer time before asking again
+                // Late frames do arrive; only a broken stream leaves a gap. A
+                // keyframe is large, so asking early on a slow link delays the
+                // very frames being waited for, and asking repeatedly would
+                // keep the link clogged for good.
+                if stalled.is_some_and(|x| x.elapsed() > patience) {
+                    stalled = None;
+                    patience = (patience * 2).min(Duration::from_secs(8));
                     s.want_key.notify_one();
                 }
                 continue;
@@ -648,6 +656,9 @@ async fn frames(
         s.n.dropped.fetch_add(order.dropped - dropped, Relaxed);
         dropped = order.dropped;
         let Some(last) = ready.last().map(|f| f.0.id) else { continue };
+        // Progress: whatever is missing now is a new, separate wait.
+        stalled = None;
+        patience = FIRST_PATIENCE;
         for f in ready {
             decoder.push(f);
         }
