@@ -35,7 +35,7 @@ impl Default for HostSettings {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClientSettings {
     pub appearance: Appearance,
@@ -44,11 +44,6 @@ pub struct ClientSettings {
     pub clipboard: bool,
     pub log: bool,
     pub desktops: Vec<SavedDesktop>,
-}
-impl Default for ClientSettings {
-    fn default() -> Self {
-        Self { appearance: Appearance::default(), fullscreen: false, overlay: false, clipboard: false, log: false, desktops: Vec::new() }
-    }
 }
 
 /// Where a paired desktop was last reached. Trust itself lives in the allowlist.

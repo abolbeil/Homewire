@@ -25,6 +25,7 @@ $common = @{
 }
 New-NetFirewallRule -DisplayName 'Homewire host' -LocalPort $Port @common | Out-Null
 New-NetFirewallRule -DisplayName 'Homewire pairing' -LocalPort $PairPort @common | Out-Null
+New-NetFirewallRule -DisplayName 'Homewire search' -LocalPort 47993 @common | Out-Null
 
 Get-NetConnectionProfile | ForEach-Object {
     if ($_.NetworkCategory -eq 'Private' -or $_.NetworkCategory -eq 'DomainAuthenticated') {
