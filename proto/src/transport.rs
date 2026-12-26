@@ -184,6 +184,7 @@ fn verifier(allow: Box<Allow>) -> Arc<PinVerifier> {
 
 fn transport_config() -> Result<quinn::TransportConfig> {
     let mut t = quinn::TransportConfig::default();
+    t.packet_threshold(12); // Wi-Fi reorders; three overtakings prove no loss
     t.max_idle_timeout(Some(IDLE_TIMEOUT.try_into()?))
         .keep_alive_interval(Some(Duration::from_millis(500)))
         .initial_rtt(Duration::from_millis(20))

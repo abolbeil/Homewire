@@ -163,8 +163,9 @@ pub async fn run(minutes: f64, size: (u32, u32), mut say: impl FnMut(String)) ->
             }
             let x = c.sample();
             say(format!(
-                "[{:>5.0} s] {:<20} {:>4.1} fps {:>6.2} Mbps rtt {:>5.1} ms delay {:>4.0} ms {} disconnects {} | {note}",
-                start.elapsed().as_secs_f64(), p.name, fps, x.recv_mbps, x.rtt_ms, x.latency_ms, x.tier_name, x.disconnects
+                "[{:>5.0} s] {:<20} {:>4.1} fps {:>6.2} Mbps rtt {:>5.1} ms delay {:>4.0} ms {} disconnects {} mem {:.0} MB files {} | {note}",
+                start.elapsed().as_secs_f64(), p.name, fps, x.recv_mbps, x.rtt_ms, x.latency_ms, x.tier_name, x.disconnects,
+                rss_bytes() as f64 / 1e6, count("/proc/self/fd")
             ));
         }
         let _ = round;

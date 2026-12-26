@@ -15,6 +15,7 @@ const MAX_WINDOW: u64 = 8 * 1024 * 1024;
 const TARGET_QUEUE: Duration = Duration::from_millis(12);
 const HIGH_QUEUE: Duration = Duration::from_millis(30);
 const MIN_RTT_WINDOW: Duration = Duration::from_secs(10);
+const NOW_WINDOW: Duration = Duration::from_millis(80);
 const LOSS_LIMIT: f64 = 0.10;
 
 #[derive(Debug, Clone, Default)]
@@ -35,6 +36,11 @@ pub struct LanCc {
     min_cur: Duration,
     min_prev: Duration,
     bucket_start: Instant,
+    /// The same over a very short span. Radio jitter delays some packets, a
+    /// queue delays all of them, so only the fastest recent one tells.
+    now_cur: Duration,
+    now_prev: Duration,
+    now_start: Instant,
     last_cut: Option<Instant>,
     acked: u64,
     lost: u64,
@@ -51,11 +57,21 @@ impl LanCc {
             min_cur: Duration::MAX,
             min_prev: Duration::MAX,
             bucket_start: now,
+            now_cur: Duration::MAX,
+            now_prev: Duration::MAX,
+            now_start: now,
             last_cut: None,
             acked: 0,
             lost: 0,
             epoch_start: now,
         }
+    }
+
+    /// Delay that every recent packet suffered on top of the best case.
+    pub fn standing_queue(&self) -> Duration {
+        let best = self.min_cur.min(self.min_prev);
+        let recent = self.now_cur.min(self.now_prev);
+        if recent == Duration::MAX { Duration::ZERO } else { recent.saturating_sub(best) }
     }
 
     fn floor(&self) -> u64 {
@@ -82,7 +98,13 @@ impl LanCc {
             self.bucket_start = now;
         }
         self.min_cur = self.min_cur.min(rtt);
-        let queue = rtt.saturating_sub(self.min_cur.min(self.min_prev));
+        if now.saturating_duration_since(self.now_start) > NOW_WINDOW.max(rtt) {
+            self.now_prev = self.now_cur;
+            self.now_cur = rtt;
+            self.now_start = now;
+        }
+        self.now_cur = self.now_cur.min(rtt);
+        let queue = self.standing_queue();
         self.roll(now, rtt);
         self.acked += bytes;
         if queue > HIGH_QUEUE {
@@ -113,6 +135,8 @@ impl LanCc {
             self.slow_start = true;
             self.min_cur = Duration::MAX;
             self.min_prev = Duration::MAX;
+            self.now_cur = Duration::MAX;
+            self.now_prev = Duration::MAX;
             return;
         }
         self.lost += lost;
@@ -194,6 +218,17 @@ mod tests {
         }
         assert!(d.window() < 300_000);
         assert!(d.window() >= d.floor());
+    }
+
+    #[test]
+    fn jitter_is_not_mistaken_for_a_queue() {
+        let t = Instant::now();
+        let mut c = LanCc::new(t, 1400);
+        for i in 0..3000u32 {
+            c.acked(t + MS * i, MS * (10 + i * 7919 % 50), 5600, false);
+        }
+        assert!(c.standing_queue() < 12 * MS);
+        assert!(c.window() > 100 * 1400, "{}", c.window());
     }
 
     #[test]

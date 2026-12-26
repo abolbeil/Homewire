@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
+use homewire_proto::cc::LanCc;
 use homewire_proto::identity::{ct_eq, random, Fingerprint, Identity, TrustStore};
 use homewire_proto::net::{is_lan, lan_interfaces, link_for};
 use homewire_proto::proc::CpuMeter;
@@ -680,7 +681,6 @@ async fn tick(
     cap_rate.of_total(n.captured.load(Relaxed));
     enc_rate.of_total(n.encoded.load(Relaxed));
     let mut last = (n.encoded.load(Relaxed), n.skipped.load(Relaxed), n.encode_us.load(Relaxed), 0u64, n.withheld.load(Relaxed));
-    let mut min_rtt = [f32::MAX; 2];
     let mut rotated = Instant::now();
     let mut address = conn.remote_address();
     let mut encode_ms = 0.0;
@@ -688,11 +688,11 @@ async fn tick(
         t.tick().await;
         let st = conn.stats();
         let rtt = conn.rtt().as_secs_f32() * 1000.0;
-        if step % 40 == 0 {
-            min_rtt = [rtt, min_rtt[0]];
-        }
-        min_rtt[0] = min_rtt[0].min(rtt);
-        let base = min_rtt[0].min(min_rtt[1]);
+        let queue_ms = conn
+            .congestion_state()
+            .into_any()
+            .downcast::<LanCc>()
+            .map_or(0.0, |c| c.standing_queue().as_secs_f32() * 1000.0);
 
         let now = (n.encoded.load(Relaxed), n.skipped.load(Relaxed), n.encode_us.load(Relaxed), st.udp_tx.bytes, n.withheld.load(Relaxed));
         let encoded = now.0 - last.0;
@@ -715,8 +715,7 @@ async fn tick(
             // A silent link says nothing about quality; judging it would make
             // every outage end in a blurry picture.
             let input = (heard.elapsed() < Duration::from_millis(400)).then_some(AbrInput {
-                rtt_ms: rtt,
-                min_rtt_ms: base,
+                queue_ms,
                 skipped: skipped / (skipped + encoded as f32).max(1.0),
                 sent_kbps: kbps,
                 withheld,
@@ -728,7 +727,7 @@ async fn tick(
             let r = input.and_then(|i| a.step(&i));
             // Enough frames to cover the round trip, never a long queue.
             let frame_ms = 1000.0 / a.fps() as f32;
-            let want = 2.0 + ((base + 5.0) / frame_ms).ceil();
+            let want = 2.0 + ((rtt + 5.0) / frame_ms).ceil();
             n.max_in_flight.store((want as u32).clamp(3, 10), Relaxed);
             r
         });

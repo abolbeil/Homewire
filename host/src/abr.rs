@@ -76,8 +76,8 @@ impl Shape {
 /// Measurements for one 250 ms step.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
-    pub rtt_ms: f32,
-    pub min_rtt_ms: f32,
+    /// Delay that all recent packets had on top of the best case.
+    pub queue_ms: f32,
     /// Share of due frames that were skipped because of backlog, 0..1.
     pub skipped: f32,
     pub sent_kbps: f32,
@@ -111,6 +111,9 @@ pub struct Abr {
     since_up: u32,
     /// Frame rate halved for the laptop's sake.
     half_rate: bool,
+    /// Steps left before trouble counts again: a queue built up by the old
+    /// setting needs a moment to drain, and must not cost a second tier.
+    settle: u32,
 }
 
 const STEPS_PER_SEC: u32 = 4;
@@ -130,6 +133,7 @@ impl Abr {
             hold: MIN_HOLD,
             since_up: u32::MAX,
             half_rate: false,
+            settle: 0,
         };
         a.kbps = a.cap() * 2 / 3;
         a
@@ -176,6 +180,7 @@ impl Abr {
         self.bad_net = 0;
         self.bad_cpu = 0;
         self.good = 0;
+        self.settle = STEPS_PER_SEC;
         Shift { from, to, reason }
     }
 
@@ -193,7 +198,7 @@ impl Abr {
             // Idle desktop: nothing was learned.
             return None;
         }
-        let queue_ms = (i.rtt_ms - i.min_rtt_ms).max(0.0);
+        let queue_ms = i.queue_ms;
         let net_bad = i.skipped > 0.15 || queue_ms > 35.0;
         let interval = 1000.0 / self.fps() as f32;
         let cpu_bad = i.decode_ms > 0.7 * interval || i.decode_queue >= 3 || i.cpu > 0.85;
@@ -212,8 +217,11 @@ impl Abr {
         let at_floor = starved || self.kbps <= self.floor();
         // Trouble comes in bursts, so one good moment only takes back part.
         let count = |old: u32, bad: bool| if bad { (old + 2).min(12) } else { old.saturating_sub(1) };
-        self.bad_net = count(self.bad_net, net_bad && at_floor);
-        self.bad_cpu = count(self.bad_cpu, cpu_bad);
+        self.settle = self.settle.saturating_sub(1);
+        if self.settle == 0 {
+            self.bad_net = count(self.bad_net, net_bad && at_floor);
+            self.bad_cpu = count(self.bad_cpu, cpu_bad);
+        }
         self.good = if net_bad || cpu_bad { 0 } else { self.good + 1 };
 
         if self.lock.is_some() {
@@ -270,8 +278,7 @@ mod tests {
 
     fn fine() -> Input {
         Input {
-            rtt_ms: 3.0,
-            min_rtt_ms: 2.0,
+            queue_ms: 1.0,
             sent_kbps: 1e6,
             frames: 10,
             decode_ms: 3.0,
@@ -305,7 +312,7 @@ mod tests {
     #[test]
     fn a_busy_cpu_is_named_as_the_reason() {
         let mut a = Abr::new(Limits::default());
-        let s = run(&mut a, Input { decode_ms: 30.0, ..fine() }, 4);
+        let s = run(&mut a, Input { decode_ms: 30.0, ..fine() }, 5);
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].reason, "laptop CPU is busy");
     }
