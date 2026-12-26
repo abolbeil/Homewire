@@ -1,0 +1,52 @@
+# Test report, 26 December 2026
+
+Everything below was measured on one Linux virtual machine with two CPU cores and no graphics card. The Windows programs ran under Wine 9. **Nothing has run on the real desktop, the real laptop or a real router yet.**
+
+## Never run anywhere
+
+* GPU capture (DXGI Desktop Duplication) and GPU encoding (NVENC, AMF, Quick Sync through Media Foundation). They compile. The Check page is the first real test. If the GPU path fails, the host falls back to capture with the CPU encoder, and that fallback chain is also untested on real Windows.
+* Firewall and private-network buttons, Restart as administrator, UAC and lock screen detection, several or rotated monitors.
+* Receiving the search broadcast on real Windows. Typing the address is the way around it.
+* Building with Microsoft's compiler. The programs were built with the GNU toolchain.
+
+## Results
+
+Automated tests: 81, all passing, two complete runs in a row on the final code. 20 of them run the real host and client against each other over a controllable link.
+
+ThreadSanitizer: no data race in the 18 end-to-end tests that existed before pairing by digits, search and the apps were added. One known false report inside the async runtime (epoll) is suppressed. It was not repeated for the later code.
+
+| Soak on a link that misbehaves on a schedule | 60 min, before the apps | 20 min, final code |
+|---|---|---|
+| Pictures checked, wrong | 134,582, none | 45,072, none |
+| Frames dropped | 4 of 138,662 (0.003%) | 0 of 46,513 |
+| Switches without a gap, next picture | 80, worst 0.24 s | 27, worst 0.65 s |
+| Blackouts of 0.8 to 8 s | 59 | 20 |
+| Reconnects that resumed | 39 of 39 | 13 of 13 |
+| Picture after the link returned | median 0.13 s, worst 0.53 s | median 0.15 s, worst 0.54 s |
+| Picture delay | median 17 ms, 95% under 70 ms | median 18 ms, 95% under 70 ms |
+| Freezes over 1 s while the link was up | 10, longest 2.3 s | 6, longest 1.2 s |
+| Memory, host and viewer together | level at 122 MB | 116 MB at the end |
+
+"Frames dropped" leaves out pictures the host skipped before encoding because the link was full: 11,143 in the long run. They cost smoothness on bad links, nothing else.
+
+Slowest phases of the long soak: 18 fps on Wi-Fi with 8% loss each way and 6 Mbit/s; 22 fps behind a 3 Mbit/s bottleneck.
+
+| Pulling real (virtual) cables between network namespaces | |
+|---|---|
+| Ethernet out or in with Wi-Fi up, five rounds | 15 switches, no disconnect, no silence over 0.3 s |
+| No link at all for 3 s | back 8 to 58 ms after the link returned |
+| No link at all for 10 s | back within about a second |
+
+| CPU of the laptop side, on this machine | |
+|---|---|
+| Viewer, 1080p at 60 fps, in a window | 19% of one core, 44 MB |
+| Laptop app beside it | about 3% of one core |
+| Desktop app while waiting | about 1% of one core |
+
+40 forced reconnects left no open file and no thread behind.
+
+## Checked by hand with the Windows programs under Wine
+
+Pairing by digits, connecting, the live picture, mouse control from the laptop, dark and light mode, Disconnect, start at sign-in, the close question, and that closing the laptop app also closes the picture window. In the command-line versions also typing and both emergency stops.
+
+Under Wine the viewer uses much more CPU than on Linux. An empty window made with the same library does too, so this points to Wine, but only a real laptop can confirm it.
