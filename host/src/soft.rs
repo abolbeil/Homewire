@@ -21,6 +21,7 @@ use homewire_proto::wire::{Button, CursorShape, Scan};
 
 use crate::platform::{
     Acquire, Backend, CursorSource, CursorUpdate, EncodeParams, Injector, Packet, Platform,
+    NOMINAL_FPS,
 };
 
 /// Tightly packed BGRA picture.
@@ -52,7 +53,6 @@ struct SoftEncoder {
     enc: Encoder,
     width: u32,
     height: u32,
-    fps: u32,
     kbps: u32,
     y: Vec<u8>,
     u: Vec<u8>,
@@ -64,8 +64,8 @@ impl SoftEncoder {
         ensure!(p.width.is_multiple_of(2) && p.height.is_multiple_of(2), "odd picture size");
         let threads = homewire_proto::proc::cores().clamp(1, 4) as u16;
         let cfg = EncoderConfig::new()
-            .bitrate(BitRate::from_bps(p.kbps * 1000))
-            .max_frame_rate(FrameRate::from_hz(p.fps as f32))
+            .bitrate(BitRate::from_bps(p.nominal_kbps() * 1000))
+            .max_frame_rate(FrameRate::from_hz(NOMINAL_FPS as f32))
             .usage_type(UsageType::ScreenContentRealTime)
             .rate_control_mode(RateControlMode::Bitrate)
             .complexity(Complexity::Low)
@@ -86,8 +86,7 @@ impl SoftEncoder {
                 .context("cannot start the software encoder")?,
             width: p.width,
             height: p.height,
-            fps: p.fps,
-            kbps: p.kbps,
+            kbps: p.nominal_kbps(),
             y: vec![0; w * h],
             u: vec![0; w * h / 4],
             v: vec![0; w * h / 4],
@@ -197,7 +196,7 @@ impl<C: CpuCapture> Backend for SoftBackend<C> {
         let stale = self
             .enc
             .as_ref()
-            .is_none_or(|e| (e.width, e.height, e.fps) != (p.width, p.height, p.fps));
+            .is_none_or(|e| (e.width, e.height) != (p.width, p.height));
         if stale {
             self.enc = Some(SoftEncoder::new(p)?);
         }
@@ -224,7 +223,7 @@ impl<C: CpuCapture> Backend for SoftBackend<C> {
             &self.scaled
         };
         let enc = self.enc.as_mut().context("no encoder")?;
-        enc.set_bitrate(p.kbps);
+        enc.set_bitrate(p.nominal_kbps());
         Ok(enc.encode(src, p)?.into_iter().collect())
     }
 }
@@ -498,6 +497,20 @@ impl Platform for TestPlatform {
 mod tests {
     use super::*;
     use openh264::formats::YUVSource;
+
+    #[test]
+    fn a_new_frame_rate_or_bitrate_needs_no_keyframe() {
+        let mut b = SoftBackend::new(TestDesktop::new(640, 360, 0));
+        let mut keys = 0;
+        for (i, (fps, kbps)) in [(60, 9000), (40, 6000), (24, 4000), (12, 1000), (60, 9000)].into_iter().enumerate() {
+            for k in 0..10 {
+                b.acquire(Duration::ZERO).unwrap();
+                let p = EncodeParams { width: 640, height: 360, fps, kbps, key: i + k == 0, capture_us: 0 };
+                keys += b.encode(&p).unwrap().iter().filter(|p| p.key).count();
+            }
+        }
+        assert_eq!(keys, 1);
+    }
 
     #[test]
     fn encode_decode_keeps_the_picture_at_every_size() {

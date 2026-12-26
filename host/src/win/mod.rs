@@ -189,7 +189,7 @@ impl Backend for Gpu {
         if !self.dup.has_picture() {
             return Ok(Vec::new());
         }
-        if self.enc.as_ref().is_none_or(|e| e.shape() != (p.width, p.height, p.fps)) {
+        if self.enc.as_ref().is_none_or(|e| e.size() != (p.width, p.height)) {
             // The old encoder goes first: consumer cards limit how many run.
             self.enc = None;
             self.enc = Some(mf::HwEncoder::new(&self.dup, p)?);

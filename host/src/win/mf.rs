@@ -13,7 +13,7 @@ use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHR
 use windows::Win32::System::Variant::VARIANT;
 
 use super::dxgi::Duplicator;
-use crate::platform::{EncodeParams, Packet};
+use crate::platform::{EncodeParams, Packet, NOMINAL_FPS};
 
 fn startup() -> Result<()> {
     static MF: OnceLock<Result<(), String>> = OnceLock::new();
@@ -102,7 +102,6 @@ pub struct HwEncoder {
     _manager: IMFDXGIDeviceManager,
     width: u32,
     height: u32,
-    fps: u32,
     kbps: u32,
     /// Inputs the encoder has asked for and not received.
     credits: u32,
@@ -155,7 +154,7 @@ impl HwEncoder {
                 let _ = codec.SetValue(k, &v);
             };
             set(&CODECAPI_AVEncCommonRateControlMode, VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32));
-            set(&CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(p.kbps * 1000));
+            set(&CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(p.nominal_kbps() * 1000));
             // A quarter second of buffer: keyframes may be larger, not huge.
             set(&CODECAPI_AVEncCommonBufferSize, VARIANT::from(p.kbps * 1000 / 4));
             set(&CODECAPI_AVLowLatencyMode, VARIANT::from(true));
@@ -173,7 +172,7 @@ impl HwEncoder {
             ] {
                 let t = MFCreateMediaType()?;
                 common(&t, &MFVideoFormat_H264, p)?;
-                t.SetUINT32(&MF_MT_AVG_BITRATE, p.kbps * 1000)?;
+                t.SetUINT32(&MF_MT_AVG_BITRATE, p.nominal_kbps() * 1000)?;
                 t.SetUINT32(&MF_MT_MPEG2_PROFILE, profile.0 as u32)?;
                 match mft.SetOutputType(0, &t, 0) {
                     Ok(()) => {
@@ -204,8 +203,7 @@ impl HwEncoder {
                 _manager: manager,
                 width: p.width,
                 height: p.height,
-                fps: p.fps,
-                kbps: p.kbps,
+                kbps: p.nominal_kbps(),
                 credits: 0,
                 own_samples,
                 header: Vec::new(),
@@ -216,8 +214,8 @@ impl HwEncoder {
         }
     }
 
-    pub fn shape(&self) -> (u32, u32, u32) {
-        (self.width, self.height, self.fps)
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
     }
 
     /// SPS and PPS, for encoders that do not repeat them in keyframes.
@@ -256,11 +254,11 @@ impl HwEncoder {
 
     pub fn encode(&mut self, tex: &ID3D11Texture2D, p: &EncodeParams) -> Result<Vec<Packet>> {
         let mut out = Vec::new();
-        if p.kbps != self.kbps {
-            self.kbps = p.kbps;
+        if p.nominal_kbps() != self.kbps {
+            self.kbps = p.nominal_kbps();
             // SAFETY: documented value types.
             unsafe {
-                let _ = self.codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(p.kbps * 1000));
+                let _ = self.codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(p.nominal_kbps() * 1000));
                 let _ = self.codec.SetValue(&CODECAPI_AVEncCommonBufferSize, &VARIANT::from(p.kbps * 1000 / 4));
             }
         }
@@ -379,7 +377,7 @@ fn common(t: &IMFMediaType, subtype: &GUID, p: &EncodeParams) -> Result<()> {
         t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         t.SetGUID(&MF_MT_SUBTYPE, subtype)?;
         t.SetUINT64(&MF_MT_FRAME_SIZE, pack(p.width, p.height))?;
-        t.SetUINT64(&MF_MT_FRAME_RATE, pack(p.fps, 1))?;
+        t.SetUINT64(&MF_MT_FRAME_RATE, pack(NOMINAL_FPS, 1))?;
         t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
         t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
         t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;

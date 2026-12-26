@@ -15,6 +15,19 @@ pub struct EncodeParams {
     pub capture_us: u64,
 }
 
+/// Frame rate every encoder is told, whatever is really sent.
+pub const NOMINAL_FPS: u32 = 60;
+
+impl EncodeParams {
+    /// Encoders share out their bitrate per frame. At fewer frames per second
+    /// than they were told, each frame may be that much larger. Adjusting this
+    /// avoids restarting the encoder for a new frame rate, which would force a
+    /// keyframe just when the link is struggling.
+    pub fn nominal_kbps(&self) -> u32 {
+        self.kbps * NOMINAL_FPS / self.fps.clamp(1, NOMINAL_FPS)
+    }
+}
+
 /// One encoded picture (Annex B H.264).
 pub struct Packet {
     pub data: Vec<u8>,
