@@ -20,7 +20,7 @@ use crate::hud::{self, Panel};
 use crate::keys::scancode;
 use crate::router::{Action, TASK_MANAGER};
 use crate::shared::{Command, Shared, ViewCommand, ViewState, Wake};
-use crate::sign::{self, Sign};
+use crate::sign::{self, Shown, Sign};
 
 pub struct ViewOptions {
     pub fullscreen: bool,
@@ -53,7 +53,10 @@ struct View {
     laptop: bool,
     /// The sign on show and since when.
     sign: Option<(Sign, Instant)>,
-    badge: Sign,
+    full: bool,
+    /// Full screen was left by switching to the laptop, so switching back
+    /// restores it.
+    return_full: bool,
     /// The pointer in the window.
     mouse: (f64, f64),
     cursor_version: u64,
@@ -70,6 +73,7 @@ pub fn run(s: Arc<Shared>, cmd: UnboundedSender<Command>, opt: ViewOptions) -> R
     s.on_wake(Box::new(move |w| {
         let _ = proxy.send_event(w);
     }));
+    let full = opt.fullscreen;
     let mut v = View {
         hud: opt.hud,
         grab_keys: opt.shortcuts,
@@ -87,7 +91,8 @@ pub fn run(s: Arc<Shared>, cmd: UnboundedSender<Command>, opt: ViewOptions) -> R
         focused: false,
         laptop: false,
         sign: None,
-        badge: Sign::badge(),
+        full,
+        return_full: false,
         mouse: (0.0, 0.0),
         cursor_version: 0,
         cursor_shape: None,
@@ -124,8 +129,8 @@ impl View {
         let sz = w.inner_size();
         self.window = Some(w);
         self.title();
-        // Tell once how to get back to the laptop.
-        self.remind();
+        // Tell once how to get out again.
+        self.show_sign();
         self.publish();
         self.resize(sz.width, sz.height);
         Ok(())
@@ -162,7 +167,7 @@ impl View {
             self.pic = (p.width, p.height);
         }
         let (ax, ay, aw, ah) = self.area();
-        let (sx, sy, _) = self.sign_at();
+        let (sx, sy) = self.sign.as_ref().map_or((0, 0), |(s, _)| self.sign_at(s));
         let Some(surface) = self.surface.as_mut() else { return Ok(()) };
         surface.resize(nw, nh).map_err(|e| anyhow!("{e}"))?;
         let mut buf = surface.buffer_mut().map_err(|e| anyhow!("{e}"))?;
@@ -197,14 +202,10 @@ impl View {
         if self.hud {
             self.hud_panel.blend(&mut buf, wu, hu, 8, 8);
         }
-        if self.laptop {
-            sign::frame(&mut buf, wu, hu, 0xf2c230);
-        }
-        let sign = match &self.sign {
-            Some((s, _)) => Some(s),
-            None => self.laptop.then_some(&self.badge),
-        };
-        if let Some(s) = sign {
+        if let Some((s, _)) = &self.sign {
+            if self.laptop {
+                sign::frame(&mut buf, wu, hu, 0xf2c230);
+            }
             s.draw(&mut buf, wu, hu, sx, sy);
         }
         if let Some(win) = &self.window {
@@ -310,49 +311,80 @@ impl View {
     }
 
     fn set_control(&mut self, desktop: bool) {
-        let key = {
-            let mut r = self.s.router.lock();
-            r.set_desktop(desktop);
-            r.switch
-        };
+        self.s.router.lock().set_desktop(desktop);
         if !desktop && self.relative {
             self.set_relative(false);
         }
         self.s.input.set_paused(!desktop);
         self.laptop = !desktop;
-        self.sign = Some((Sign::control(desktop, key), Instant::now()));
-        self.s.events.push("input", if desktop { "controlling the desktop" } else { "controlling this laptop" });
+        self.s.events.push("input", if desktop { "controlling remote Windows" } else { "controlling this laptop" });
         self.title();
         self.sync_syskeys();
+        self.show_sign();
         self.publish();
-        self.redraw();
+    }
+
+    /// Full screen always means full control of the remote computer.
+    fn set_full(&mut self, on: bool) {
+        self.full = on;
+        self.return_full = false;
+        if let Some(w) = &self.window {
+            w.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+        }
+        if on && self.laptop {
+            self.set_control(true);
+        }
+        self.sync_syskeys();
+        self.show_sign();
+        self.publish();
+    }
+
+    fn switch(&mut self) {
+        if self.full {
+            // Out of the way, so the laptop can be used.
+            self.set_full(false);
+            self.set_control(false);
+            self.return_full = true;
+        } else if self.laptop {
+            let full = self.return_full;
+            self.set_control(true);
+            if full {
+                self.set_full(true);
+            }
+        } else {
+            self.set_control(false);
+        }
     }
 
     fn title(&self) {
         if let Some(w) = &self.window {
-            w.set_title(if self.laptop { "Homewire: controlling this laptop" } else { "Homewire: controlling the desktop" });
+            w.set_title(if self.laptop { "Homewire: controlling this laptop" } else { "Homewire: controlling remote Windows" });
         }
     }
 
-    /// Where the sign, or the badge that remains of it, is drawn.
-    fn sign_at(&self) -> (usize, usize, &Sign) {
-        let w = self.size.0 as usize;
-        match &self.sign {
-            Some((s, _)) => (w.saturating_sub(s.width) / 2, 36, s),
-            None => (w.saturating_sub(self.badge.width + 16), 16, &self.badge),
-        }
+    fn sign_at(&self, s: &Sign) -> (usize, usize) {
+        ((self.size.0 as usize).saturating_sub(s.width) / 2, 36)
     }
 
     fn on_sign(&self) -> bool {
-        let (x, y, s) = self.sign_at();
-        let inside = |v: f64, from: usize, len: usize| v >= from as f64 && v < (from + len) as f64;
-        inside(self.mouse.0, x, s.width) && inside(self.mouse.1, y, s.height)
+        self.sign.as_ref().is_some_and(|(s, _)| {
+            let (x, y) = self.sign_at(s);
+            let inside = |v: f64, from: usize, len: usize| v >= from as f64 && v < (from + len) as f64;
+            inside(self.mouse.0, x, s.width) && inside(self.mouse.1, y, s.height)
+        })
     }
 
-    /// Shows again who has control, for a click that would go nowhere.
-    fn remind(&mut self) {
+    /// Says for a moment who has keyboard and mouse, then gets out of the way.
+    fn show_sign(&mut self) {
+        let what = if self.laptop {
+            Shown::Laptop
+        } else if self.full {
+            Shown::FullScreen
+        } else {
+            Shown::Remote
+        };
         let key = self.s.router.lock().switch;
-        self.sign = Some((Sign::control(!self.laptop, key), Instant::now()));
+        self.sign = Some((Sign::new(what, key), Instant::now()));
         self.redraw();
     }
 
@@ -365,17 +397,17 @@ impl View {
                 self.redraw();
             }
             ViewCommand::Fullscreen => {
-                if let Some(w) = &self.window {
-                    let on = w.fullscreen().is_some();
-                    w.set_fullscreen((!on).then_some(Fullscreen::Borderless(None)));
-                }
-            }
-            ViewCommand::Switch => {
-                let desktop = self.laptop;
-                if let (false, true, Some(w)) = (self.focused, desktop, &self.window) {
+                if let (false, false, Some(w)) = (self.focused, self.full, &self.window) {
                     w.focus_window();
                 }
-                self.set_control(desktop);
+                self.set_full(!self.full);
+            }
+            ViewCommand::Switch => {
+                // Asked for from the app's window: come to the front first.
+                if let (false, true, Some(w)) = (self.focused, self.laptop, &self.window) {
+                    w.focus_window();
+                }
+                self.switch();
             }
             ViewCommand::TaskManager => {
                 for (k, down) in TASK_MANAGER.iter().map(|k| (k, true)).chain(TASK_MANAGER.iter().rev().map(|k| (k, false))) {
@@ -406,7 +438,7 @@ impl View {
 
     fn publish(&self) {
         *self.s.view.lock() = ViewState {
-            fullscreen: self.window.as_ref().is_some_and(|w| w.fullscreen().is_some()),
+            fullscreen: self.full,
             overlay: self.hud,
             mouse_captured: self.relative,
             system_keys: self.grab_keys,
@@ -416,7 +448,7 @@ impl View {
 
     fn sync_syskeys(&self) {
         #[cfg(windows)]
-        crate::syskeys::ACTIVE.store(self.focused && self.grab_keys && !self.laptop, Relaxed);
+        crate::syskeys::ACTIVE.store(self.focused && !self.laptop && (self.grab_keys || self.full), Relaxed);
     }
 }
 
@@ -549,9 +581,9 @@ impl ApplicationHandler<Wake> for View {
                 if self.laptop {
                     if state == ElementState::Pressed {
                         if self.on_sign() {
-                            self.set_control(true);
+                            self.switch();
                         } else {
-                            self.remind();
+                            self.show_sign();
                         }
                     }
                     return;

@@ -5,10 +5,37 @@ slint::include_modules!();
 pub mod settings;
 pub mod system;
 
+use homewire_proto::net::{lan_interfaces, LinkKind};
 use slint::{ModelRc, SharedString, VecModel};
 
 pub fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(v))
+}
+
+pub fn link(k: LinkKind) -> Link {
+    match k {
+        LinkKind::Ethernet => Link::Cable,
+        LinkKind::WiFi => Link::Wifi,
+        _ => Link::Unknown,
+    }
+}
+
+/// Keeps `set` informed of how this computer is on the network, cable first.
+pub fn watch_own_link<T: slint::ComponentHandle + 'static>(w: slint::Weak<T>, set: fn(&T, Link)) {
+    std::thread::spawn(move || {
+        let mut last = None;
+        loop {
+            let v = lan_interfaces(false);
+            let now = v.iter().map(|i| link(i.link.kind)).find(|l| *l != Link::Unknown).unwrap_or(Link::Unknown);
+            if last != Some(now) {
+                last = Some(now);
+                if w.upgrade_in_event_loop(move |ui| set(&ui, now)).is_err() {
+                    return;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+    });
 }
 
 /// "482 913" as one entry per character, for the large digits.

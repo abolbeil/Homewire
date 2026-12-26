@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Txt, Soft, Title, Head, Icon, Btn, Look, Switch, Choice, Setting, Fact, Tab, ThemeButton, House, Wire, Note, Digits, Sheet } from "parts.slint";
+import { Txt, Soft, Title, Head, Icon, Btn, Look, Switch, Choice, Setting, Fact, Tab, ThemeButton, House, Wire, Link, Note, Digits, Sheet } from "parts.slint";
 
 export struct Known { name: string, id: string, short: string }
 export struct Check { title: string, detail: string, state: int, action: string }
@@ -18,7 +18,9 @@ export component HostWindow inherits Window {
     in property <string> state: "off";
     in property <string> message;
     in property <string> laptop;
-    in property <bool> wifi;
+    in property <Link> desk-link; in property <Link> lap-link;
+    // How this computer is on the network right now, connected or not.
+    in property <Link> own-link;
     in property <string> address;
     in property <bool> unsupported;
     in property <string> fps; in property <string> delay; in property <string> traffic; in property <string> quality; in property <string> encoder; in property <string> since;
@@ -69,7 +71,7 @@ export component HostWindow inherits Window {
             if root.page == 0: VerticalLayout {
                 House {
                     mode: state == "connected" ? Wire.connected : state == "away" ? Wire.broken : state == "locked" ? Wire.blocked : state == "ready" || state == "starting" ? Wire.waiting : Wire.idle;
-                    wifi: root.wifi;
+                    desk-link: state == "connected" && root.desk-link != Link.unknown ? root.desk-link : root.own-link; lap-link: root.lap-link; at-desktop: true;
                     sharing: state != "off" && state != "error" && state != "locked";
                 }
                 VerticalLayout {
@@ -194,7 +196,7 @@ export component HostWindow inherits Window {
                     if !root.unsupported: Setting { title: "Start when I sign in"; detail: "Opens minimised and starts sharing."; Switch { label: "Start when I sign in"; on: root.autostart; toggled => { root.autostart = !root.autostart; root.autostart-changed(); } } }
                     if !root.unsupported: Setting { title: "Control administrator windows"; detail: root.elevated ? "On until you close Homewire." : "Windows keeps programs that run as administrator out of reach unless Homewire does too."; if !root.elevated: Btn { icon: Icons.shield; text: "Restart as administrator"; clicked => { root.restart-elevated(); } } }
                     Setting { title: "Appearance"; Choice { options: ["Follow Windows", "Light", "Dark"]; index: Theme.choice; picked(i) => { Theme.choice = i; root.theme-changed(); } } }
-                    Setting { title: "Keep pictures still"; detail: "Stops the moving wire in the house picture."; Switch { label: "Keep pictures still"; on: Theme.calm; toggled => { Theme.calm = !Theme.calm; root.theme-changed(); } } }
+                    Setting { title: "Keep pictures still"; detail: "Stops the moving wire and waves in the house picture."; Switch { label: "Keep pictures still"; on: Theme.calm; toggled => { Theme.calm = !Theme.calm; root.theme-changed(); } } }
                 } }
             }
         }

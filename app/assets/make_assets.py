@@ -16,9 +16,8 @@ def scene(c):
 <path d="M432 40H448V226H432Z" fill="{c['wall']}"/>
 <g><rect x="82" y="100" width="66" height="58" rx="3" fill="{c['sky']}" stroke="{c['frame']}" stroke-width="5"/>
 {c['orb1']}<path d="M115 100V158M82 129H148" stroke="{c['frame']}" stroke-width="3"/></g>
-<g><rect x="478" y="98" width="82" height="58" rx="3" fill="{c['sky']}" stroke="{c['frame']}" stroke-width="5"/>
+<g transform="translate(204 5) scale(.85)"><rect x="478" y="98" width="82" height="58" rx="3" fill="{c['sky']}" stroke="{c['frame']}" stroke-width="5"/>
 {c['orb2']}<path d="M519 98V156M478 127H560" stroke="{c['frame']}" stroke-width="3"/></g>
-<rect x="352" y="100" width="46" height="34" rx="2" fill="{c['art']}" stroke="{c['frame']}" stroke-width="4"/><path d="M356 130L370 114L380 124L387 118L394 130Z" fill="{c['arthill']}"/>
 <path d="M176 176H372V183H176Z" fill="{c['wood']}"/><path d="M186 183V212M362 183V212" stroke="{c['wood']}" stroke-width="7"/>
 <rect x="212" y="104" width="104" height="62" rx="5" fill="{c['device']}"/><path d="M256 166H272V174H284V177H244V174H256Z" fill="{c['device']}"/>
 <rect x="328" y="138" width="26" height="38" rx="3" fill="{c['device']}"/><circle cx="341" cy="147" r="2.5" fill="{c['wall']}"/>
@@ -27,16 +26,19 @@ def scene(c):
 <path d="M600 178H706V194H600Z" fill="{c['cushion']}"/>
 <path d="M744 178H812V184H744Z" fill="{c['wood']}"/><path d="M752 184V212M804 184V212" stroke="{c['wood']}" stroke-width="5"/>
 <path d="M746 172H810L814 178H742Z" fill="{c['device']}"/><rect x="750" y="130" width="56" height="42" rx="4" fill="{c['device']}"/>
-<path d="M676 118H728V123H676Z" fill="{c['wood']}"/><rect x="684" y="106" width="36" height="12" rx="3" fill="{c['device']}"/><path d="M690 106V92M714 106V92" stroke="{c['device']}" stroke-width="3" stroke-linecap="round"/>
+<path d="M402 154H478V160H402Z" fill="{c['wood']}"/><rect x="410" y="136" width="60" height="18" rx="4" fill="{c['device']}"/><path d="M419 136V112M461 136V112" stroke="{c['device']}" stroke-width="4" stroke-linecap="round"/><circle cx="420" cy="145" r="2.500" fill="{c['led']}"/><circle cx="429" cy="145" r="2.500" fill="{c['led']}"/>
 <path d="M62 212L66 190H82L86 212Z" fill="{c['pot']}"/><path d="M74 190Q58 176 62 166Q76 172 74 190Q74 168 86 162Q92 178 74 190Z" fill="{c['leaf']}"/>
 </svg>'''
-day = dict(line="#B9C6CF", roof="#3E5668", wall="#D8E1E7", rooma="#F7FAFB", roomb="#EAF1F5", skirt="#C8D4DC", sky="#A9D3EE", frame="#8397A5",
+day = dict(led="#8FC4EA", line="#B9C6CF", roof="#3E5668", wall="#D8E1E7", rooma="#F7FAFB", roomb="#EAF1F5", skirt="#C8D4DC", sky="#A9D3EE", frame="#8397A5",
   orb1='<circle cx="132" cy="113" r="7" fill="#F6C445"/>', orb2='<path d="M488 140Q492 130 502 134Q508 124 518 132Q528 130 528 140Z" fill="#FFFFFF"/>',
   art="#FFFFFF", arthill="#6FA38B", wood="#8A6A4C", device="#22394A", lamp="#8397A5", sofa="#2E6F8E", cushion="#4A8EAE", pot="#B08A66", leaf="#4C8C6B")
-night = dict(line="#2B4152", roof="#8AA0B0", wall="#2A3F4F", rooma="#1D303E", roomb="#192A37", skirt="#33495A", sky="#0C1722", frame="#5F7687",
+night = dict(led="#8FC4EA", line="#2B4152", roof="#8AA0B0", wall="#2A3F4F", rooma="#1D303E", roomb="#192A37", skirt="#33495A", sky="#0C1722", frame="#5F7687",
   orb1='<path d="M136 107A8 8 0 1 0 140 120A9 9 0 0 1 136 107Z" fill="#F3E9BE"/>', orb2='<circle cx="494" cy="112" r="1.8" fill="#F3E9BE"/><circle cx="538" cy="108" r="1.4" fill="#F3E9BE"/><circle cx="530" cy="140" r="1.8" fill="#F3E9BE"/><circle cx="502" cy="138" r="1.3" fill="#F3E9BE"/>',
   art="#24394A", arthill="#4F8871", wood="#7A6350", device="#0D1922", lamp="#F6C445", sofa="#2B647F", cushion="#397894", pot="#8F7359", leaf="#4C8C6B")
 w("scene-day.svg", scene(day)); w("scene-night.svg", scene(night))
+
+for n, d in {"wave-left": "M12 3Q-2 20 12 37", "wave-right": "M4 3Q18 20 4 37"}.items():
+    w(n + ".svg", f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 40" fill="none" stroke="#000" stroke-width="5" stroke-linecap="round"><path d="{d}"/></svg>')
 
 I = {
 "home":"M4 11L12 4L20 11V20H14V14H10V20H4Z",

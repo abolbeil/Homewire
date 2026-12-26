@@ -455,3 +455,30 @@ async fn reconnects_leave_nothing_behind() {
     assert_eq!(c.sample().resumed, 41);
     c.quit().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_reaches_the_desktop_while_the_laptop_has_control() {
+    let r = rig().await;
+    let c = r.client();
+    flowing(&c, 5).await;
+    let seen = r.platform.injected.clone();
+    c.s.input.key(A, true);
+    wait("press", S * 2, || seen.0.lock().contains(&Injected::Key(A, true))).await.unwrap();
+    c.s.input.set_paused(true);
+    wait("release", S * 2, || seen.0.lock().contains(&Injected::Key(A, false))).await.unwrap();
+    seen.take();
+    for i in 0..20 {
+        c.s.input.key(A, i % 2 == 0);
+        c.s.input.move_rel(5, 5);
+        c.s.input.button(Button::Left, i % 2 == 0);
+        sleep(MS * 10).await;
+    }
+    sleep(MS * 500).await;
+    assert_eq!(seen.0.lock().as_slice(), &[], "input leaked to the desktop");
+    flowing(&c, 5).await;
+    c.s.input.set_paused(false);
+    c.s.input.key(A, true);
+    c.s.input.key(A, false);
+    wait("keys again", S * 2, || seen.0.lock().as_slice() == [Injected::Key(A, true), Injected::Key(A, false)]).await.unwrap();
+    c.quit().await.unwrap();
+}

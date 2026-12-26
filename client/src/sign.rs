@@ -2,6 +2,15 @@
 
 use crate::router::SwitchKey;
 
+/// What a sign says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// Remote control, with the way out of full screen.
+    FullScreen,
+    Remote,
+    Laptop,
+}
+
 pub struct Sign {
     pub width: usize,
     pub height: usize,
@@ -18,19 +27,20 @@ impl Sign {
         Self { width: i.width as usize, height: i.height as usize, rgba }
     }
 
-    pub fn control(desktop: bool, k: SwitchKey) -> Self {
-        Self::load(match (desktop, k) {
-            (true, SwitchKey::Chord) => include_bytes!("../assets/desktop-chord.png"),
-            (true, SwitchKey::RightCtrl) => include_bytes!("../assets/desktop-right.png"),
-            (true, SwitchKey::ScrollLock) => include_bytes!("../assets/desktop-scroll.png"),
-            (false, SwitchKey::Chord) => include_bytes!("../assets/laptop-chord.png"),
-            (false, SwitchKey::RightCtrl) => include_bytes!("../assets/laptop-right.png"),
-            (false, SwitchKey::ScrollLock) => include_bytes!("../assets/laptop-scroll.png"),
+    pub fn new(what: Shown, k: SwitchKey) -> Self {
+        use Shown as W;
+        use SwitchKey as S;
+        Self::load(match (what, k) {
+            (W::FullScreen, S::Chord) => include_bytes!("../assets/full-chord.png"),
+            (W::FullScreen, S::RightCtrl) => include_bytes!("../assets/full-right.png"),
+            (W::FullScreen, S::ScrollLock) => include_bytes!("../assets/full-scroll.png"),
+            (W::Remote, S::Chord) => include_bytes!("../assets/desktop-chord.png"),
+            (W::Remote, S::RightCtrl) => include_bytes!("../assets/desktop-right.png"),
+            (W::Remote, S::ScrollLock) => include_bytes!("../assets/desktop-scroll.png"),
+            (W::Laptop, S::Chord) => include_bytes!("../assets/laptop-chord.png"),
+            (W::Laptop, S::RightCtrl) => include_bytes!("../assets/laptop-right.png"),
+            (W::Laptop, S::ScrollLock) => include_bytes!("../assets/laptop-scroll.png"),
         })
-    }
-
-    pub fn badge() -> Self {
-        Self::load(include_bytes!("../assets/badge.png"))
     }
 
     pub fn draw(&self, dst: &mut [u32], dw: usize, dh: usize, x: usize, y: usize) {
@@ -69,8 +79,8 @@ mod tests {
     #[test]
     fn signs_load_and_stay_inside() {
         for k in [SwitchKey::Chord, SwitchKey::RightCtrl, SwitchKey::ScrollLock] {
-            for d in [true, false] {
-                let s = Sign::control(d, k);
+            for d in [Shown::FullScreen, Shown::Remote, Shown::Laptop] {
+                let s = Sign::new(d, k);
                 for (w, h) in [(10, 10), (500, 60), (1920, 1080)] {
                     let mut b = vec![0u32; w * h];
                     s.draw(&mut b, w, h, w.saturating_sub(s.width) / 2, 40);
@@ -78,10 +88,10 @@ mod tests {
                 }
             }
         }
-        let b = Sign::badge();
-        let mut px = vec![0xffffff; 64 * 64];
-        b.draw(&mut px, 64, 64, 0, 0);
+        let b = Sign::new(Shown::Laptop, SwitchKey::Chord);
+        let mut px = vec![0xffffff; 470 * 104];
+        b.draw(&mut px, 470, 104, 0, 0);
         assert_eq!(px[0], 0xffffff, "corners stay clear");
-        assert_ne!(px[32 * 64 + 8], 0xffffff);
+        assert_ne!(px[50 * 470 + 8], 0xffffff);
     }
 }

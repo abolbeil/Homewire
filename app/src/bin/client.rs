@@ -11,12 +11,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use homewire_app::settings::{load, save, Appearance, ClientSettings, SavedDesktop};
-use homewire_app::{characters, computer_name, delay_words, folder, loopback, model, quality_words, system, when_words, ClientWindow, Desktop, Nearby, Theme};
+use homewire_app::{characters, computer_name, delay_words, folder, link, loopback, model, quality_words, system, watch_own_link, when_words, ClientWindow, Desktop, Link, Nearby, Theme};
 use homewire_client::router::SwitchKey;
 use homewire_client::viewer::{self, Control, Report, Viewer};
 use homewire_proto::discover::search;
 use homewire_proto::identity::{Fingerprint, Identity, TrustStore};
-use homewire_proto::net::Mac;
+use homewire_proto::net::{LinkKind, Mac};
 use homewire_proto::telemetry::unix_ms;
 use homewire_proto::wake::{self, format_mac, parse_mac};
 use homewire_proto::{DEFAULT_FIND_PORT, DEFAULT_PAIR_PORT, DEFAULT_PORT};
@@ -131,6 +131,7 @@ fn run() -> Result<()> {
     }
     connect(&ui, &app);
     list(&ui, &app);
+    watch_own_link(ui.as_weak(), ClientWindow::set_own_link);
     let timer = Timer::default();
     {
         let (w, app) = (ui.as_weak(), app.clone());
@@ -144,6 +145,10 @@ fn run() -> Result<()> {
     drop(timer);
     disconnect(&app);
     Ok(())
+}
+
+fn link_named(s: &str) -> Link {
+    [LinkKind::Ethernet, LinkKind::WiFi].into_iter().find(|k| k.label() == s).map_or(Link::Unknown, link)
 }
 
 fn list(ui: &ClientWindow, app: &App) {
@@ -390,11 +395,21 @@ fn update(ui: &ClientWindow, app: &Arc<App>) {
     };
     ui.set_state(state.into());
     ui.set_hint(hint.into());
-    ui.set_wifi(x.link_type == "Wi-Fi");
-    ui.set_link(match x.link_type.as_str() {
-        "Ethernet" => "cable".into(),
-        "Wi-Fi" => "Wi-Fi".into(),
-        _ => "your network".into(),
+    // Keep what was last known while the connection is down.
+    for (kind, set) in [
+        (link_named(&x.host_link_type), ClientWindow::set_desk_link as fn(&ClientWindow, Link)),
+        (link_named(&x.link_type), ClientWindow::set_lap_link),
+    ] {
+        if up && kind != Link::Unknown {
+            set(ui, kind);
+        }
+    }
+    ui.set_link(match (link_named(&x.link_type), link_named(&x.host_link_type)) {
+        (Link::Cable, Link::Cable) => "Both computers use a cable. ".into(),
+        (Link::Wifi, Link::Wifi) => "Both computers use Wi-Fi. ".into(),
+        (Link::Wifi, Link::Cable) => "This laptop uses Wi-Fi, the desktop a cable. ".into(),
+        (Link::Cable, Link::Wifi) => "This laptop uses a cable, the desktop Wi-Fi. ".into(),
+        _ => "".into(),
     });
     ui.set_fps(if up && x.decode_fps < 1.0 { "Still picture".into() } else { format!("{:.0}", x.decode_fps).into() });
     ui.set_delay(if up { delay_words(x.rtt_ms).into() } else { "No answer".into() });

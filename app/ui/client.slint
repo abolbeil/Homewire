@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Txt, Soft, Title, Head, Icon, Btn, Look, Switch, Choice, Setting, Fact, Tab, ThemeButton, House, Wire, Note, Digits, Sheet } from "parts.slint";
+import { Txt, Soft, Title, Head, Icon, Btn, Look, Switch, Choice, Setting, Fact, Tab, ThemeButton, House, Wire, Link, Note, Digits, Sheet } from "parts.slint";
 
 export struct Desktop { name: string, id: string, address: string, when: string, wakes: bool }
 export struct Nearby { name: string, address: string }
@@ -35,7 +35,9 @@ export component ClientWindow inherits Window {
     in property <string> state: "idle";
     in property <string> message;
     in property <string> hint;
-    in property <bool> wifi;
+    in property <Link> desk-link; in property <Link> lap-link;
+    // How this computer is on the network right now, connected or not.
+    in property <Link> own-link;
     in property <string> current;
     in property <[Desktop]> desktops;
     in property <string> fps; in property <string> delay; in property <string> traffic; in property <string> quality; in property <string> cpu; in property <string> link;
@@ -81,7 +83,7 @@ export component ClientWindow inherits Window {
             if root.page == 0: VerticalLayout {
                 House {
                     mode: state == "connected" ? Wire.connected : state == "reconnecting" ? Wire.broken : state == "connecting" || state == "waking" ? Wire.waiting : state == "refused" ? Wire.blocked : Wire.idle;
-                    wifi: root.wifi;
+                    desk-link: root.desk-link; lap-link: state == "connected" && root.lap-link != Link.unknown ? root.lap-link : root.own-link;
                     sharing: state == "reconnecting";
                 }
                 VerticalLayout {
@@ -100,7 +102,7 @@ export component ClientWindow inherits Window {
                             }
                             Soft {
                                 font-size: 16px;
-                                text: state == "connected" ? "Over " + root.link + ". The picture is in its own window."
+                                text: state == "connected" ? root.link + "The picture is in its own window."
                                     : state == "waking" ? "This can take a minute. It connects by itself as soon as the desktop answers."
                                     : state == "connecting" ? (root.hint != "" ? root.hint : "Looking for it on your network.")
                                     : state == "reconnecting" ? "The link was lost. Homewire keeps trying and continues where you were."
@@ -147,7 +149,7 @@ export component ClientWindow inherits Window {
                     }
                     if state == "connected": HorizontalLayout { spacing: 12px;
                         Txt { text: "Keyboard and mouse"; font-weight: 600; vertical-alignment: center; }
-                        Choice { options: ["Desktop", "This laptop"]; index: root.laptop-control ? 1 : 0; picked(i) => { if ((i == 1) != root.laptop-control) { root.control("switch"); } } }
+                        Choice { options: ["Remote Windows", "This laptop"]; index: root.laptop-control ? 1 : 0; picked(i) => { if ((i == 1) != root.laptop-control) { root.control("switch"); } } }
                         Soft { text: root.switch-key == 0 ? "or press Ctrl+Alt+Enter in the picture" : root.switch-key == 1 ? "or press the right Ctrl key in the picture" : "or press Scroll Lock in the picture"; font-size: 14px; vertical-alignment: center; wrap: no-wrap; }
                         Rectangle { horizontal-stretch: 1; }
                         Btn { icon: Icons.chart; text: "Task Manager"; clicked => { root.control("taskmanager"); } }
@@ -190,10 +192,10 @@ export component ClientWindow inherits Window {
             if root.page == 2: VerticalLayout {
                 padding: 36px; spacing: 10px; alignment: start;
                 Title { text: "Shortcuts"; }
-                Soft { text: "They work in the picture window. Everything else you press goes to the desktop."; font-size: 16px; }
+                Soft { text: "They work in the picture window. In full screen, everything else you press goes to the remote Windows."; font-size: 16px; }
                 HorizontalLayout { spacing: 40px; padding-top: 8px;
-                    VerticalLayout { horizontal-stretch: 1; WideKey { key: root.switch-key == 0 ? "Ctrl Alt Enter" : root.switch-key == 1 ? "Right Ctrl" : "Scroll Lock"; what: "Keyboard and mouse to the laptop, or back"; } }
-                    VerticalLayout { horizontal-stretch: 1; WideKey { key: "Ctrl Alt End"; what: "Task Manager of the desktop"; } }
+                    VerticalLayout { horizontal-stretch: 1; WideKey { key: root.switch-key == 0 ? "Ctrl Alt Enter" : root.switch-key == 1 ? "Right Ctrl" : "Scroll Lock"; what: "Between remote Windows and this laptop"; } }
+                    VerticalLayout { horizontal-stretch: 1; WideKey { key: "Ctrl Alt End"; what: "Task Manager on the remote Windows"; } }
                 }
                 Soft { text: "For these, hold all three and press one more key."; font-size: 16px; }
                 HorizontalLayout { alignment: start; spacing: 8px; padding-top: 6px; padding-bottom: 12px;
@@ -209,7 +211,7 @@ export component ClientWindow inherits Window {
                     }
                     VerticalLayout { alignment: start; horizontal-stretch: 1;
                         KeyRow { key: "C"; what: "Share the clipboard or stop"; }
-                        KeyRow { key: "G"; what: "Windows shortcuts to the desktop, or not"; }
+                        KeyRow { key: "G"; what: "Windows shortcuts to remote Windows, or not"; }
                         KeyRow { key: "0"; what: "Quality is automatic; 1 to 6 fixes it"; }
                         KeyRow { key: "K"; what: "Draw the whole picture again"; }
                         KeyRow { key: "R"; what: "Reconnect"; }
@@ -221,14 +223,14 @@ export component ClientWindow inherits Window {
                 padding: 36px; spacing: 8px;
                 Title { text: "Settings"; }
                 ScrollView { vertical-stretch: 1; VerticalLayout { alignment: start; padding-right: 12px;
-                    Setting { title: "Windows shortcuts go to the desktop"; detail: "Alt+Tab, the Windows key, Ctrl+Shift+Esc and the rest. When off, they act on this laptop."; Switch { label: "Windows shortcuts go to the desktop"; on: root.syskeys; toggled => { root.syskeys = !root.syskeys; root.settings-changed(); } } }
-                    Setting { title: "Switch keyboard and mouse with"; detail: "Moves control between desktop and laptop. A sign in the picture shows who has it."; Choice { options: ["Ctrl+Alt+Enter", "Right Ctrl", "Scroll Lock"]; index: root.switch-key; picked(i) => { root.switch-key = i; root.settings-changed(); } } }
-                    Setting { title: "Open in full screen"; detail: "Ctrl+Alt+Shift+F leaves it."; Switch { label: "Open in full screen"; on: root.start-fullscreen; toggled => { root.start-fullscreen = !root.start-fullscreen; root.settings-changed(); } } }
+                    Setting { title: "Send Windows shortcuts to the remote Windows"; detail: "Alt+Tab, the Windows key, Ctrl+Shift+Esc and the rest. In full screen they always go there."; Switch { label: "Send Windows shortcuts to the remote Windows"; on: root.syskeys; toggled => { root.syskeys = !root.syskeys; root.settings-changed(); } } }
+                    Setting { title: "Switch keyboard and mouse with"; detail: "Between remote Windows and this laptop. In full screen it also leaves and returns to full screen."; Choice { options: ["Ctrl+Alt+Enter", "Right Ctrl", "Scroll Lock"]; index: root.switch-key; picked(i) => { root.switch-key = i; root.settings-changed(); } } }
+                    Setting { title: "Open in full screen"; detail: "Full screen gives the remote Windows full control of keyboard and mouse."; Switch { label: "Open in full screen"; on: root.start-fullscreen; toggled => { root.start-fullscreen = !root.start-fullscreen; root.settings-changed(); } } }
                     Setting { title: "Show the numbers in the picture"; detail: "Delay, frame rate, link and more, in the corner of the picture."; Switch { label: "Show the numbers in the picture"; on: root.start-overlay; toggled => { root.start-overlay = !root.start-overlay; root.settings-changed(); } } }
                     Setting { title: "Share the clipboard from the start"; detail: "The desktop has to allow it too."; Switch { label: "Share the clipboard from the start"; on: root.start-clipboard; toggled => { root.start-clipboard = !root.start-clipboard; root.settings-changed(); } } }
                     Setting { title: "Keep a log"; detail: "Writes one line a second, for finding out why a connection was bad."; HorizontalLayout { spacing: 12px; if root.keep-log: Btn { text: "Open folder"; clicked => { root.open-logs(); } } VerticalLayout { alignment: center; Switch { label: "Keep a log"; on: root.keep-log; toggled => { root.keep-log = !root.keep-log; root.settings-changed(); } } } } }
                     Setting { title: "Appearance"; Choice { options: ["Follow system", "Light", "Dark"]; index: Theme.choice; picked(i) => { Theme.choice = i; root.theme-changed(); } } }
-                    Setting { title: "Keep pictures still"; detail: "Stops the moving wire in the house picture."; Switch { label: "Keep pictures still"; on: Theme.calm; toggled => { Theme.calm = !Theme.calm; root.theme-changed(); } } }
+                    Setting { title: "Keep pictures still"; detail: "Stops the moving wire and waves in the house picture."; Switch { label: "Keep pictures still"; on: Theme.calm; toggled => { Theme.calm = !Theme.calm; root.theme-changed(); } } }
                 } }
             }
         }

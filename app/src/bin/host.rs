@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use homewire_app::settings::{load, save, Appearance, HostSettings, HEIGHTS, MBITS};
-use homewire_app::{characters, computer_name, delay_words, duration_words, encoder_words, folder, loopback, model, quality_words, system, Check, HostWindow, Known, Theme};
+use homewire_app::{characters, computer_name, delay_words, duration_words, encoder_words, folder, link, loopback, model, quality_words, system, watch_own_link, Check, HostWindow, Known, Link, Theme};
 use homewire_host::abr::Limits;
 use homewire_host::pair::{compare, CompareEvent};
 use homewire_host::platform::Platform;
@@ -118,6 +118,7 @@ fn run(args: &[String]) -> Result<()> {
         });
     }
 
+    watch_own_link(ui.as_weak(), HostWindow::set_own_link);
     let timer = Timer::default();
     {
         let (w, app) = (ui.as_weak(), app.clone());
@@ -368,7 +369,8 @@ fn update(ui: &HostWindow, app: &App) {
                 state = "connected";
                 let t = &p.telemetry;
                 ui.set_laptop(p.name.into());
-                ui.set_wifi(p.wifi);
+                ui.set_desk_link(link(t.link.kind));
+                ui.set_lap_link(if p.wifi { Link::Wifi } else { Link::Cable });
                 ui.set_since(duration_words(unix_ms().saturating_sub(p.since_unix_ms) / 1000).into());
                 // A still screen sends nothing; "0" would look like a fault.
                 ui.set_fps(if t.encode_fps < 1.0 { "Still picture".into() } else { format!("{:.0}", t.encode_fps).into() });
