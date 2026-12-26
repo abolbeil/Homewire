@@ -866,6 +866,7 @@ dependencies = [
  "openh264",
  "parking_lot",
  "quinn",
+ "serde",
  "serde_json",
  "softbuffer",
  "tokio",

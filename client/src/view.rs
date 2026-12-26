@@ -19,7 +19,7 @@ use winit::window::{CursorGrabMode, CustomCursor, Fullscreen, Window, WindowId};
 
 use crate::hud::{self, Panel};
 use crate::keys::scancode;
-use crate::shared::{Command, Shared, Wake};
+use crate::shared::{Command, Shared, ViewCommand, ViewState, Wake};
 
 pub struct ViewOptions {
     pub fullscreen: bool,
@@ -98,6 +98,12 @@ impl View {
         let mut a = Window::default_attributes()
             .with_title(&self.opt.title)
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::IconExtWindows;
+            // Present in the apps, absent in the command-line program.
+            a = a.with_window_icon(winit::window::Icon::from_resource(1, None).ok());
+        }
         if self.opt.fullscreen {
             a = a.with_fullscreen(Some(Fullscreen::Borderless(None)));
         }
@@ -106,6 +112,7 @@ impl View {
         self.surface = Some(Surface::new(&ctx, w.clone()).map_err(|e| anyhow!("{e}"))?);
         let sz = w.inner_size();
         self.window = Some(w);
+        self.publish();
         self.resize(sz.width, sz.height);
         Ok(())
     }
@@ -239,6 +246,7 @@ impl View {
         }
         w.set_cursor_visible(!on);
         self.relative = on;
+        self.publish();
         self.s.events.push("input", if on { "mouse captured" } else { "mouse released" });
         self.redraw();
     }
@@ -271,34 +279,60 @@ impl View {
         }
         match k {
             K::KeyQ => self.send(Command::Quit(true)),
-            K::KeyH => {
+            K::KeyH => self.command(ViewCommand::Overlay),
+            K::KeyF => self.command(ViewCommand::Fullscreen),
+            K::KeyM => self.command(ViewCommand::Mouse),
+            K::KeyC => self.send(Command::ToggleClipboard),
+            K::KeyN => self.send(Command::NextMonitor),
+            K::KeyK => self.send(Command::Keyframe),
+            K::KeyR => self.send(Command::Reconnect),
+            K::KeyG => self.command(ViewCommand::SystemKeys),
+            K::Digit0 => self.send(Command::LockTier(None)),
+            _ => return false,
+        }
+        true
+    }
+
+    fn command(&mut self, c: ViewCommand) {
+        match c {
+            ViewCommand::Overlay => {
                 self.hud = !self.hud;
                 self.hud_drawn = None;
                 self.update_text();
                 self.redraw();
             }
-            K::KeyF => {
+            ViewCommand::Fullscreen => {
                 if let Some(w) = &self.window {
                     let on = w.fullscreen().is_some();
                     w.set_fullscreen((!on).then_some(Fullscreen::Borderless(None)));
                 }
             }
-            K::KeyM => self.set_relative(!self.relative),
-            K::KeyC => self.send(Command::ToggleClipboard),
-            K::KeyN => self.send(Command::NextMonitor),
-            K::KeyK => self.send(Command::Keyframe),
-            K::KeyR => self.send(Command::Reconnect),
-            K::KeyG => {
+            ViewCommand::Mouse => {
+                // Asked for from the app's window: come to the front first.
+                if let (false, Some(w)) = (self.focused, &self.window) {
+                    w.focus_window();
+                }
+                self.set_relative(!self.relative);
+            }
+            ViewCommand::SystemKeys => {
                 self.grab_keys = !self.grab_keys;
                 self.s.events.push(
                     "input",
                     if self.grab_keys { "system keys go to the host" } else { "system keys stay here" },
                 );
+                self.sync_syskeys();
             }
-            K::Digit0 => self.send(Command::LockTier(None)),
-            _ => return false,
         }
-        true
+        self.publish();
+    }
+
+    fn publish(&self) {
+        *self.s.view.lock() = ViewState {
+            fullscreen: self.window.as_ref().is_some_and(|w| w.fullscreen().is_some()),
+            overlay: self.hud,
+            mouse_captured: self.relative,
+            system_keys: self.grab_keys,
+        };
     }
 
     fn sync_syskeys(&self) {
@@ -340,6 +374,7 @@ impl ApplicationHandler<Wake> for View {
             Wake::Cursor => self.update_cursor(el),
             Wake::Hud => self.update_text(),
             Wake::Quit => el.exit(),
+            Wake::Do(c) => self.command(c),
         }
     }
 

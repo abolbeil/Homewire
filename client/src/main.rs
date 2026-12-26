@@ -1,19 +1,11 @@
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering::Relaxed;
-use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
-use homewire_client::decode::DecodeThread;
-use homewire_client::link::{self, LinkConfig};
-use homewire_client::shared::{Command, Shared};
-use homewire_client::view::{self, ViewOptions};
+use homewire_client::viewer::{self, Viewer};
 use homewire_proto::identity::{default_dir, Fingerprint, Identity, PairCode, TrustStore};
-use homewire_proto::telemetry::{clock, Events, Logger};
 use homewire_proto::{DEFAULT_PAIR_PORT, DEFAULT_PORT};
-use parking_lot::Mutex;
 
 /// Homewire laptop viewer.
 #[derive(Parser)]
@@ -152,75 +144,19 @@ fn connect(dir: &std::path::Path, trust: &TrustStore, c: Connect) -> Result<()> 
     };
     let hosts = c.hosts.iter().map(|h| addr(h, DEFAULT_PORT)).collect::<Result<Vec<_>>>()?;
 
-    #[cfg(windows)]
-    // SAFETY: asks for 1 ms timers so input is not delayed by the 15.6 ms default.
-    unsafe {
-        windows::Win32::Media::timeBeginPeriod(1);
-    }
-
-    let log = match &c.log_dir {
-        Some(d) => Some(Arc::new(Mutex::new(Logger::create(d, "homewire-client")?))),
-        None => None,
-    };
-    let events = Events::new(log.clone(), true);
-    let (s, input) = Shared::new(events, log);
-    s.clipboard_on.store(c.clipboard, Relaxed);
-    s.set_lock_tier(c.tier.map(|t| t - 1));
-    let decoder = Arc::new(DecodeThread::start(s.clone(), None));
-    let (cmd, cmds) = tokio::sync::mpsc::unbounded_channel();
-    let cfg = LinkConfig {
+    viewer::run(Viewer {
         id,
         pin,
         hosts,
         name: computer_name(),
-        give_up_after: Duration::ZERO,
+        fullscreen: c.fullscreen,
+        overlay: !c.no_hud,
+        clipboard: c.clipboard,
+        tier: c.tier.map(|t| t - 1),
+        log_dir: c.log_dir,
+        headless: c.headless,
+        seconds: c.seconds,
         learn_addrs: !c.fixed_address,
-        clip: None,
-    };
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
-    if let Some(n) = c.seconds {
-        let cmd = cmd.clone();
-        rt.spawn(async move {
-            tokio::time::sleep(Duration::from_secs(n)).await;
-            let _ = cmd.send(Command::Quit(false));
-        });
-    }
-    {
-        let cmd = cmd.clone();
-        rt.spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                let _ = cmd.send(Command::Quit(false));
-            }
-        });
-    }
-    let net = rt.spawn(link::run(cfg, s.clone(), decoder, cmds, input));
-    if c.headless {
-        let s2 = s.clone();
-        rt.spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                let x = s2.sample.lock().clone();
-                println!(
-                    "{} {:<12} {:<9} rtt {:5.1} ms  {:6.2} Mbps  {:4.1} fps  delay {:4.0} ms  decode {:4.1} ms  cpu {:4.0}%  {}  disconnects {}  moves {}",
-                    clock(x.unix_ms), x.state, x.link_type, x.rtt_ms, x.recv_mbps, x.decode_fps, x.latency_ms,
-                    x.decode_ms, x.client_cpu, x.tier_name, x.disconnects, x.migrations
-                );
-            }
-        });
-        rt.block_on(net)??;
-    } else {
-        let title = "Homewire".to_string();
-        let shown = view::run(s.clone(), cmd.clone(), ViewOptions { fullscreen: c.fullscreen, hud: !c.no_hud, title });
-        let _ = cmd.send(Command::Quit(false));
-        let r = rt.block_on(async { tokio::time::timeout(Duration::from_secs(3), net).await });
-        shown?;
-        if let Ok(r) = r {
-            r??;
-        }
-    }
-    rt.shutdown_timeout(Duration::from_secs(1));
-    Ok(())
+        controlled: false,
+    })
 }

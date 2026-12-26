@@ -12,3 +12,4 @@ pub mod shared;
 #[cfg(windows)]
 pub mod syskeys;
 pub mod view;
+pub mod viewer;

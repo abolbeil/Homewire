@@ -20,6 +20,7 @@ font8x8 = "0.3"
 openh264.workspace = true
 parking_lot.workspace = true
 quinn.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 softbuffer = "0.4"
 tokio.workspace = true

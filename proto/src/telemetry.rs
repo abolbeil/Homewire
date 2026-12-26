@@ -98,6 +98,7 @@ pub struct Event {
 #[derive(Clone)]
 pub struct Events {
     ring: Arc<Mutex<VecDeque<Event>>>,
+    total: Arc<std::sync::atomic::AtomicU64>,
     log: Option<Arc<Mutex<Logger>>>,
     echo: bool,
 }
@@ -108,6 +109,7 @@ impl Events {
     pub fn new(log: Option<Arc<Mutex<Logger>>>, echo: bool) -> Self {
         Self {
             ring: Arc::default(),
+            total: Arc::default(),
             log,
             echo,
         }
@@ -130,6 +132,12 @@ impl Events {
             r.pop_front();
         }
         r.push_back(e);
+        self.total.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+
+    /// How many events there ever were.
+    pub fn total(&self) -> u64 {
+        self.total.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn last(&self, n: usize) -> Vec<Event> {

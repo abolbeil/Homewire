@@ -29,6 +29,24 @@ pub enum Wake {
     Cursor,
     Hud,
     Quit,
+    Do(ViewCommand),
+}
+
+/// Changes that concern the window, not the connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewCommand {
+    Fullscreen,
+    Overlay,
+    Mouse,
+    SystemKeys,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ViewState {
+    pub fullscreen: bool,
+    pub overlay: bool,
+    pub mouse_captured: bool,
+    pub system_keys: bool,
 }
 
 pub struct Picture {
@@ -176,6 +194,7 @@ pub struct Shared {
     pub connected: AtomicBool,
     /// Tier chosen by the user, or -1; survives reconnects.
     lock_tier: AtomicI32,
+    pub view: Mutex<ViewState>,
     wake: Mutex<Option<WakeFn>>,
 }
 
@@ -213,6 +232,7 @@ impl Shared {
             clipboard_on: AtomicBool::new(false),
             connected: AtomicBool::new(false),
             lock_tier: AtomicI32::new(-1),
+            view: Mutex::default(),
             wake: Mutex::new(None),
         };
         (Arc::new(s), rx)

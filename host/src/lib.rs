@@ -6,6 +6,7 @@ pub mod input;
 pub mod pair;
 pub mod pipeline;
 pub mod platform;
+pub mod probe;
 pub mod server;
 pub mod soft;
 #[cfg(windows)]

@@ -1,18 +1,18 @@
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{bail, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use homewire_host::abr::Limits;
 use homewire_host::pair::Pairing;
-use homewire_host::platform::{Acquire, EncodeParams, Platform};
+use homewire_host::platform::Platform;
 use homewire_host::server::{Host, HostConfig};
 use homewire_host::soft::TestPlatform;
 use homewire_proto::identity::{default_dir, Fingerprint, Identity, TrustStore};
 use homewire_proto::net::lan_interfaces;
-use homewire_proto::{now_us, DEFAULT_PAIR_PORT, DEFAULT_PORT};
+use homewire_proto::{DEFAULT_PAIR_PORT, DEFAULT_PORT};
 
 /// Homewire host: lets your paired laptop see and control this computer.
 #[derive(Parser)]
@@ -268,51 +268,11 @@ fn run(dir: PathBuf, trust: &TrustStore, r: Run) -> Result<()> {
 }
 
 fn probe(p: &dyn Platform, monitor: usize, seconds: u64) -> Result<()> {
-    let mut b = p.open(monitor, false)?;
-    let (w, h) = b.native_size();
-    println!("Capture: {} {w}x{h}\nEncoder: {}", b.capture_name(), b.encoder_name());
-    let end = Instant::now() + Duration::from_secs(seconds.clamp(1, 60));
-    let (mut changed, mut bytes, mut keys) = (0u32, 0usize, 0u32);
-    let mut times = Vec::new();
-    let mut late = Vec::new();
-    let scale = (1080.0 / f64::from(h)).min(1.0);
-    let even = |v: u32| (f64::from(v) * scale) as u32 & !1;
-    let mut n = 0u64;
-    while Instant::now() < end {
-        let due = Instant::now() + Duration::from_micros(16_600);
-        match b.acquire(Duration::from_millis(16))? {
-            Acquire::Changed => changed += 1,
-            Acquire::Unchanged => {}
-            Acquire::Lost(s) => bail!("the desktop became unavailable ({s:?})"),
-        }
-        let t = Instant::now();
-        let out = b.encode(&EncodeParams {
-            width: even(w),
-            height: even(h),
-            fps: 60,
-            kbps: 20_000,
-            key: n.is_multiple_of(120),
-            capture_us: now_us(),
-        })?;
-        n += 1;
-        times.push(t.elapsed().as_secs_f64() * 1000.0);
-        for x in out {
-            bytes += x.data.len();
-            keys += u32::from(x.key);
-            late.push((now_us() - x.capture_us) as f64 / 1000.0);
-        }
-        std::thread::sleep(due.saturating_duration_since(Instant::now()));
-    }
-    let q = |v: &mut Vec<f64>, p: f64| {
-        v.sort_by(f64::total_cmp);
-        v.get(((v.len().max(1) - 1) as f64 * p) as usize).copied().unwrap_or(0.0)
-    };
-    println!("Pictures: {n} encoded, {} received, {keys} keyframes, {changed} screen changes", late.len());
-    println!("Encode call: median {:.2} ms, 95% {:.2} ms", q(&mut times, 0.5), q(&mut times, 0.95));
-    println!("Capture to bitstream: median {:.2} ms, 95% {:.2} ms", q(&mut late, 0.5), q(&mut late, 0.95));
-    println!("Average bitrate: {:.2} Mbps", bytes as f64 * 8.0 / 1e6 / seconds as f64);
-    if late.is_empty() {
-        bail!("the encoder produced nothing");
-    }
+    let r = homewire_host::probe::run(p, monitor, Duration::from_secs(seconds.clamp(1, 60)))?;
+    println!("Capture: {} {}x{}\nEncoder: {}", r.capture, r.size.0, r.size.1, r.encoder);
+    println!("Pictures: {} encoded, {} received, {} keyframes, {} screen changes", r.asked, r.received, r.keys, r.changes);
+    println!("Encode call: median {:.2} ms, 95% {:.2} ms", r.encode_ms.0, r.encode_ms.1);
+    println!("Capture to bitstream: median {:.2} ms, 95% {:.2} ms", r.total_ms.0, r.total_ms.1);
+    println!("Average bitrate: {:.2} Mbps", r.mbps);
     Ok(())
 }
