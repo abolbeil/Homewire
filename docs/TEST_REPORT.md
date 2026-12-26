@@ -1,15 +1,31 @@
 # Test report, 26 December 2026
 
-Everything below was measured on one Linux virtual machine with two CPU cores and no graphics card. The Windows programs ran under Wine 9. **Nothing has run on the real desktop, the real laptop or a real router yet.**
+Everything below was measured on one Linux virtual machine with two CPU cores and no graphics card. The Windows programs ran under Wine 9. Version 0.1 also ran on the owner's real desktop and laptop, who reported it smooth; no numbers were taken there. **Version 0.2 has not run on real computers yet.**
 
-## Never run anywhere
+## New in version 0.2
 
-* GPU capture (DXGI Desktop Duplication) and GPU encoding (NVENC, AMF, Quick Sync through Media Foundation). They compile. The Check page is the first real test. If the GPU path fails, the host falls back to capture with the CPU encoder, and that fallback chain is also untested on real Windows.
+| Checked | How |
+|---|---|
+| Alt+Tab, Alt+F4, Ctrl+Shift+Esc and Ctrl+Alt+End arrive at the desktop; the Windows key too | Pressed in the Windows viewer under Wine, logged at the host |
+| Nothing arrives while the laptop has control, and held keys are released | The same, and an automated test |
+| Full screen takes control; Ctrl+Alt+Enter leaves it and returns | The same. Real full screen was not seen, because the test screen has no window manager |
+| Signs disappear by themselves | Screenshots |
+| The wake-up signal is correct and crosses a network | Received in another network namespace |
+| The three wake-up steps, then connecting by itself | Two network namespaces, with the desktop app started late |
+| Cable or waves in the house picture | All combinations as pictures. Not yet seen with real network cards |
+
+**Not tested:** a real network card waking from sleep or shutdown, the **Set up** button for waking (its scripts were only checked for errors), and capture of the Windows key and Alt+Tab against the real Windows shell.
+
+Automated tests: 92, all passing, two complete runs in a row. A nine-minute soak: 6 disconnects, all 6 resumed; median picture delay 16 ms; one freeze over 1 s (1.1 s).
+
+## Never confirmed on real computers
+
+* GPU capture (DXGI Desktop Duplication) and GPU encoding (NVENC, AMF, Quick Sync through Media Foundation). They compile. The Check page tells which one is in use. If the GPU path fails, the host falls back to capture with the CPU encoder, and that fallback chain is also untested on real Windows.
 * Firewall and private-network buttons, Restart as administrator, UAC and lock screen detection, several or rotated monitors.
 * Receiving the search broadcast on real Windows. Typing the address is the way around it.
 * Building with Microsoft's compiler. The programs were built with the GNU toolchain.
 
-## Results
+## Results of version 0.1
 
 Automated tests: 81, all passing, two complete runs in a row on the final code. 20 of them run the real host and client against each other over a controllable link.
 

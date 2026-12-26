@@ -22,6 +22,20 @@ component WideKey inherits Rectangle {
     }
 }
 
+component Step inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> done;
+    spacing: 12px; alignment: start;
+    accessible-role: AccessibleRole.text;
+    accessible-label: text + (done ? ": yes" : ": not yet");
+    VerticalLayout { alignment: center;
+        Rectangle { width: 26px; height: 26px; border-radius: 13px; border-width: root.done ? 0 : 2px; border-color: Theme.soft.with-alpha(60%); background: root.done ? Theme.good : transparent;
+            if root.done: Icon { x: 5px; y: 5px; size: 16px; source: Icons.check; tint: Theme.page; }
+        }
+    }
+    Txt { text: root.text; font-weight: root.done ? 600 : 400; color: root.done ? Theme.ink : Theme.soft; vertical-alignment: center; }
+}
+
 export component ClientWindow inherits Window {
     title: "Homewire on this laptop";
     icon: @image-url("../assets/app-client.svg");
@@ -35,6 +49,9 @@ export component ClientWindow inherits Window {
     in property <string> state: "idle";
     in property <string> message;
     in property <string> hint;
+    // While waking: 0 nothing yet, 1 signal sent, 2 the desktop is on.
+    in property <int> wake-stage;
+    in property <string> wake-time;
     in property <Link> desk-link; in property <Link> lap-link;
     // How this computer is on the network right now, connected or not.
     in property <Link> own-link;
@@ -103,7 +120,7 @@ export component ClientWindow inherits Window {
                             Soft {
                                 font-size: 16px;
                                 text: state == "connected" ? root.link + "The picture is in its own window."
-                                    : state == "waking" ? "This can take a minute. It connects by itself as soon as the desktop answers."
+                                    : state == "waking" ? (root.wake-stage < 2 ? "This can take a minute. It connects by itself." : "Sign in at the desktop if Windows asks for it. Then it connects by itself.")
                                     : state == "connecting" ? (root.hint != "" ? root.hint : "Looking for it on your network.")
                                     : state == "reconnecting" ? "The link was lost. Homewire keeps trying and continues where you were."
                                     : state == "refused" ? root.hint
@@ -125,6 +142,12 @@ export component ClientWindow inherits Window {
                             }
                         }
                     } }
+                    if state == "waking": VerticalLayout { spacing: 14px; alignment: start;
+                        Step { text: "Wake-up signal sent"; done: root.wake-stage >= 1; }
+                        Step { text: "The desktop is on"; done: root.wake-stage >= 2; }
+                        Step { text: "Homewire answers there"; }
+                        Soft { text: root.wake-time; }
+                    }
                     if state == "connected" || state == "reconnecting": HorizontalLayout {
                         spacing: 18px;
                         Fact { name: "Frames per second"; value: root.fps; }

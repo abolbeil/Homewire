@@ -72,7 +72,11 @@ To start the host at sign-in with the rights to control administrator windows: `
 
 ### Keys
 
-On the laptop, all with **Ctrl+Alt+Shift**:
+On the laptop, **Ctrl+Alt+Enter** moves keyboard and mouse between remote Windows and the laptop. In full screen it also leaves full screen, and pressing it again returns there. **Ctrl+Alt+End** opens Task Manager on the desktop.
+
+In full screen every key goes to the desktop, whatever the setting for shortcuts says. Windows keeps only Ctrl+Alt+Del, and sometimes Win+L, for the laptop itself. While the laptop has control, nothing you type or click is sent, and held keys are released first.
+
+The others, all with **Ctrl+Alt+Shift**:
 
 | Key | Action |
 |---|---|
@@ -81,7 +85,7 @@ On the laptop, all with **Ctrl+Alt+Shift**:
 | M | Capture the mouse (relative motion, for games and 3D tools) |
 | F | Full screen |
 | C | Clipboard sharing on/off (the host must run with `--clipboard`) |
-| G | Send Win, Alt+Tab, Alt+F4 and similar to the desktop, or keep them here |
+| G | In a window: send Win, Alt+Tab, Alt+F4 and similar to the desktop, or keep them here |
 | N | Next monitor |
 | 1 to 6, 0 | Fix the quality tier; 0 = automatic |
 | K, R | Ask for a fresh picture; force a reconnect |
@@ -189,6 +193,7 @@ With root on Linux, `scripts/roam_test_linux.sh 5` repeats the real unplug test 
 
 * **UAC prompts, the lock screen and Ctrl+Alt+Del** are on a protected desktop that Windows hides from normal programs. The stream stays connected and says so, but you must answer them at the desktop. Only a service running as SYSTEM could show them, and this is not one. After a reboot, someone has to sign in at the desktop first.
 * **Ctrl+Alt+Del** pressed on the laptop always stays on the laptop.
+* **Wake-on-LAN** is a plain broadcast without encryption; that is how network cards work. It carries only the card's address and can do nothing but switch the computer on.
 * **Protected video** (Netflix and similar) appears black. That is copy protection.
 * **Unplugging with Wi-Fi off** takes as long as Windows needs to join Wi-Fi, typically a few seconds. No program can shorten that.
 * **If the desktop itself changes address**, that is a reconnect, not a seamless move: QUIC lets only the client move.
@@ -196,5 +201,5 @@ With root on Linux, `scripts/roam_test_linux.sh 5` repeats the real unplug test 
 * **Colour** is 4:2:0, so thin coloured text looks slightly soft. HDR desktops are shown as SDR.
 * **Relative mouse mode** goes through the desktop's pointer acceleration.
 * **On a Linux laptop**, the window manager may keep Alt+Tab and Super for itself.
-* The .exe files are not code-signed, so SmartScreen may ask once.
+* The .exe files are not code-signed, so SmartScreen may ask once and Smart App Control may block them.
 * H.264 is patented in some countries; personal use here is on you.

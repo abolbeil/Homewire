@@ -2,6 +2,7 @@
 //! for. It carries no secret and can do nothing but switch the computer on.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
 
 use crate::net::{lan_interfaces, udp_socket, LinkKind, Mac};
 
@@ -70,6 +71,24 @@ pub fn send(macs: &[Mac], last_ip: Option<IpAddr>, loopback: bool) -> usize {
     sent
 }
 
+/// Whether the computer at its last known address runs, even if Homewire does
+/// not. An accepted or refused connection is proof; silence proves nothing,
+/// because firewalls are silent too.
+pub async fn is_on(ip: Option<IpAddr>) -> bool {
+    let Some(ip) = ip.filter(|a| crate::net::is_lan(*a) && !a.is_loopback()) else { return false };
+    // File sharing and network discovery, which Windows offers at home.
+    let (a, b) = tokio::join!(answers(SocketAddr::new(ip, 445)), answers(SocketAddr::new(ip, 5357)));
+    a || b
+}
+
+async fn answers(a: SocketAddr) -> bool {
+    match tokio::time::timeout(Duration::from_millis(1200), tokio::net::TcpStream::connect(a)).await {
+        Ok(Ok(_)) => true,
+        Ok(Err(e)) => e.kind() == std::io::ErrorKind::ConnectionRefused,
+        Err(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,6 +100,17 @@ mod tests {
         assert_eq!(p[..6], [0xff; 6]);
         assert!(p[6..].chunks(6).all(|c| c == m));
         assert_eq!(p[6..].len() / 6, 16);
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_means_on() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a = l.local_addr().unwrap();
+        assert!(answers(a).await);
+        drop(l);
+        assert!(answers(a).await);
+        assert!(!is_on(None).await);
+        assert!(!is_on("8.8.8.8".parse().ok()).await);
     }
 
     #[test]

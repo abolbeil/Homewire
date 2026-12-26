@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use homewire_app::settings::{load, save, Appearance, ClientSettings, SavedDesktop};
-use homewire_app::{characters, computer_name, delay_words, folder, link, loopback, model, quality_words, system, watch_own_link, when_words, ClientWindow, Desktop, Link, Nearby, Theme};
+use homewire_app::{characters, computer_name, delay_words, duration_words, folder, link, loopback, model, quality_words, system, watch_own_link, when_words, ClientWindow, Desktop, Link, Nearby, Theme};
 use homewire_client::router::SwitchKey;
 use homewire_client::viewer::{self, Control, Report, Viewer};
 use homewire_proto::discover::search;
@@ -177,7 +177,16 @@ fn remember(app: &App, f: &Fingerprint, address: &str, macs: Option<&[Mac]>) {
     d.address = address.into();
     if let Some(m) = macs {
         d.used_unix_ms = unix_ms();
-        d.macs = m.iter().map(format_mac).collect();
+        // Newest first. Older ones stay: the desktop only reports cards that
+        // are in use, and its cable may just be unplugged today.
+        let mut all: Vec<String> = m.iter().map(format_mac).collect();
+        for old in std::mem::take(&mut d.macs) {
+            if !all.contains(&old) {
+                all.push(old);
+            }
+        }
+        all.truncate(6);
+        d.macs = all;
     }
     save(&app.dir, &*s);
 }
@@ -229,23 +238,42 @@ fn wake_up(ui: &ClientWindow, app: &Arc<App>, id: &str) {
     let ip = saved.address.parse::<IpAddr>().ok();
     ui.set_message("".into());
     ui.set_current(name.as_str().into());
+    ui.set_wake_stage(0);
+    ui.set_wake_time("".into());
     ui.set_state("waking".into());
     let (a, w, id) = (app.clone(), ui.as_weak(), id.to_string());
     let task = app.rt.spawn(async move {
+        let pins = [pin];
         let start = Instant::now();
         let mut sent = 0;
-        while start.elapsed() < Duration::from_secs(120) {
-            sent += wake::send(&macs, ip, loopback());
-            let found = search(DEFAULT_FIND_PORT, &[pin], loopback(), Duration::from_millis(1500)).await;
+        let mut on = false;
+        // Once the desktop is on, give somebody time to sign in there.
+        while start.elapsed() < Duration::from_secs(if on { 600 } else { 120 }) {
+            if !on {
+                sent += wake::send(&macs, ip, loopback());
+            }
+            let (found, seen) = tokio::join!(
+                search(DEFAULT_FIND_PORT, &pins, loopback(), Duration::from_millis(1500)),
+                async { on || wake::is_on(ip).await },
+            );
             if found.iter().any(|f| f.known.is_some() && f.port != 0) {
                 let _ = w.upgrade_in_event_loop(move |ui| open(&ui, &a, &id));
                 return;
             }
+            on = seen;
+            let stage = if on { 2 } else { i32::from(sent > 0) };
+            let time = format!("Waiting for {}", duration_words(start.elapsed().as_secs()));
+            let _ = w.upgrade_in_event_loop(move |ui| {
+                ui.set_wake_stage(stage);
+                ui.set_wake_time(time.into());
+            });
         }
         let text = if sent == 0 {
             "This laptop is not on a network, so it could not send the wake-up signal.".to_string()
+        } else if on {
+            format!("{name} is on, but Homewire did not start there. Sign in at the desktop and open Homewire.")
         } else {
-            format!("{name} did not answer within two minutes. After a full start, somebody has to sign in there first. If it stayed off, open Check on the desktop once it runs, and set up waking.")
+            format!("{name} gave no sign within two minutes. If it is on, sign in there and open Homewire. If it stayed off, open Check on the desktop once it runs, and set up waking.")
         };
         let _ = w.upgrade_in_event_loop(move |ui| {
             ui.set_message(text.into());

@@ -50,7 +50,7 @@ impl Sign {
             let o = (y + row) * dw + x;
             for (d, p) in dst[o..o + w].iter_mut().zip(s.as_chunks::<4>().0) {
                 let a = u32::from(p[3]);
-                let mix = |new: u8, shift: u32| (u32::from(new) * a + (*d >> shift & 0xff) * (255 - a)) / 255 << shift;
+                let mix = |new: u8, shift: u32| ((u32::from(new) * a + ((*d >> shift) & 0xff) * (255 - a)) / 255) << shift;
                 *d = mix(p[0], 16) | mix(p[1], 8) | mix(p[2], 0);
             }
         }

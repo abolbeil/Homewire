@@ -18,16 +18,51 @@ See and control your Windows desktop from your laptop, anywhere in your home. Ev
 
 From then on: open both, choose **Connect**.
 
-Windows may warn once that the programs are from an unknown publisher, because they are not signed: **More info**, then **Run anyway**.
+**Updating from an earlier version:** replace the program on both computers. The old and the new version do not understand each other. Your pairing and settings stay, and so does the firewall rule if the file stays in the same place.
+
+## Who has the keyboard
+
+| You press on the laptop | What happens |
+|---|---|
+| `Ctrl+Alt+Enter` in full screen | Leaves full screen; keyboard and mouse control the laptop |
+| `Ctrl+Alt+Enter` again, in the picture | Back to remote Windows, and to full screen if you came from there |
+| `Ctrl+Alt+End` | Opens Task Manager on remote Windows |
+
+* **Full screen is full control.** Everything goes to remote Windows: Alt+Tab, the Windows key, `Ctrl+Shift+Esc` and the rest.
+* **In a window** you choose. Shortcuts go to remote Windows unless you switch that off in **Settings**.
+* A sign tells for two seconds who has control, then disappears.
+* In **Settings** you can use the right Ctrl key or Scroll Lock instead of `Ctrl+Alt+Enter`.
+* `Ctrl+Alt+Del` always opens on the laptop. Windows gives it to no program. `Windows+L` may also lock the laptop.
+
+## Switching the desktop on from the laptop
+
+1. The desktop needs a network cable. In its **Check** page, choose **Set up** beside waking and confirm the Windows question. This lets the network card wake the desktop. It also switches off Windows' fast startup, which gets in the way.
+2. If it still does not wake after a shutdown, switch on "Wake on LAN" or "Power on by PCI-E" in the desktop's BIOS. The name differs by maker.
+3. Connect once from the laptop, so it learns the desktop's network card.
+
+From then on the laptop shows **Wake** beside the desktop. It shows three steps:
+
+1. **Wake-up signal sent.** Network cards never answer this signal, so this alone proves nothing.
+2. **The desktop is on.** Windows there answers. If its firewall stays silent, this step is skipped.
+3. **Homewire answers there.** Now it surely worked, and the laptop connects by itself.
+
+Waking from **sleep** is the easiest: Homewire is still running. After a full **shutdown**, someone must sign in at the desktop before Homewire starts. If Windows asks for a password after sleep, that must be typed at the desktop too.
+
+## If Windows blocks the program
+
+* **"Windows protected your PC"** (SmartScreen): choose **More info**, then **Run anyway**.
+* **"Smart App Control blocked an app"**: Windows allows no exception for one program, and starting it from PowerShell or a .cmd file changes nothing. Either the program gets a code-signing certificate, or you switch Smart App Control off on that computer: **Windows Security > App & browser control > Smart App Control settings**. Off means Windows stops checking every program this way, not only this one. If Windows says it cannot be switched on again later, install all Windows updates before you decide.
 
 ## What the house tells you
 
-| Wire | Meaning |
+The router is in the middle. A **cable** or **radio waves** lead to each computer, just as each one is really connected at that moment. The colour tells the state:
+
+| Colour | Meaning |
 |---|---|
-| Grey, unplugged | Not connected |
+| Grey, still | Not connected |
 | Blue, moving | Ready, or connecting |
-| Green and yellow, moving | Connected |
-| Amber, broken | Link lost; it reconnects by itself |
+| Green, moving | Connected |
+| Amber with a warning sign | Link lost; it reconnects by itself |
 | Red with a lock | Blocked |
 
 Daylight is light mode, night is dark mode. The button at the bottom left switches between automatic, light and dark.
