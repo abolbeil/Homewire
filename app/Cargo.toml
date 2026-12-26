@@ -1,0 +1,47 @@
+[package]
+name = "homewire-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "homewire_app"
+
+[[bin]]
+name = "Homewire-Host"
+path = "src/bin/host.rs"
+
+[[bin]]
+name = "Homewire-Client"
+path = "src/bin/client.rs"
+
+[dependencies]
+homewire-proto.workspace = true
+homewire-host.workspace = true
+homewire-client.workspace = true
+anyhow.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Drawn on the CPU: no graphics driver can keep the window from opening.
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
+tokio.workspace = true
+
+[build-dependencies]
+slint-build = "1.19"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Media",
+  "Win32_Networking_NetworkListManager",
+  "Win32_Security",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }

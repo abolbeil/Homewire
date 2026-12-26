@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["proto", "host", "client", "scripts/netlab"]
+members = ["proto", "host", "client", "app", "scripts/netlab"]
 
 [workspace.package]
 version = "0.1.0"
@@ -40,3 +40,10 @@ strip = "debuginfo"
 
 [profile.dev]
 opt-level = 1
+
+# Quick builds while working on the interface.
+[profile.ui]
+inherits = "release"
+opt-level = 2
+lto = "off"
+codegen-units = 16

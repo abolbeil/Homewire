@@ -1,0 +1,575 @@
+#![windows_subsystem = "windows"]
+//! The laptop app: pairs with desktops and controls the viewer, which runs as
+//! a second process of this same program.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use homewire_app::settings::{load, save, Appearance, ClientSettings, SavedDesktop};
+use homewire_app::{characters, computer_name, folder, loopback, model, quality_words, system, when_words, ClientWindow, Desktop, Nearby, Theme};
+use homewire_client::viewer::{self, Control, Report, Viewer};
+use homewire_proto::discover::search;
+use homewire_proto::identity::{Fingerprint, Identity, TrustStore};
+use homewire_proto::telemetry::unix_ms;
+use homewire_proto::{DEFAULT_FIND_PORT, DEFAULT_PAIR_PORT, DEFAULT_PORT};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use slint::{ComponentHandle, Timer, TimerMode, Weak};
+use tokio::runtime::Runtime;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+/// What the viewer process is told on its command line.
+#[derive(Serialize, Deserialize)]
+struct Order {
+    pin: String,
+    hosts: Vec<SocketAddr>,
+    fullscreen: bool,
+    overlay: bool,
+    clipboard: bool,
+    log_dir: Option<PathBuf>,
+}
+
+/// The running viewer process.
+struct Running {
+    child: Child,
+    stdin: ChildStdin,
+    name: String,
+    fingerprint: Fingerprint,
+    last: Arc<Mutex<Option<Report>>>,
+    errors: Arc<Mutex<String>>,
+    history: Vec<f32>,
+    sampled: Instant,
+    saved: bool,
+}
+
+struct App {
+    rt: Runtime,
+    dir: PathBuf,
+    id: Identity,
+    trust: TrustStore,
+    settings: Mutex<ClientSettings>,
+    running: Mutex<Option<Running>>,
+    adding: Mutex<Option<JoinHandle<()>>>,
+    answer: Mutex<Option<oneshot::Sender<bool>>>,
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--viewer") {
+        if let Err(e) = view(args.get(1)) {
+            eprintln!("{e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Err(e) = run() {
+        homewire_app::fail(&e);
+    }
+}
+
+fn view(order: Option<&String>) -> Result<()> {
+    let o: Order = serde_json::from_str(order.context("no instructions")?)?;
+    viewer::run(Viewer {
+        id: Identity::load(&folder("client"))?,
+        pin: o.pin.parse()?,
+        hosts: o.hosts,
+        name: computer_name(),
+        fullscreen: o.fullscreen,
+        overlay: o.overlay,
+        clipboard: o.clipboard,
+        tier: None,
+        log_dir: o.log_dir,
+        headless: false,
+        seconds: None,
+        learn_addrs: true,
+        controlled: true,
+    })
+}
+
+fn run() -> Result<()> {
+    let dir = folder("client");
+    let (id, _) = Identity::load_or_create(&dir, "homewire client")?;
+    let app = Arc::new(App {
+        rt: tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?,
+        trust: TrustStore::new(&dir),
+        settings: Mutex::new(load(&dir)),
+        running: Mutex::new(None),
+        adding: Mutex::new(None),
+        answer: Mutex::new(None),
+        dir,
+        id,
+    });
+    let ui = ClientWindow::new().context("cannot open a window")?;
+    {
+        let s = app.settings.lock();
+        let t = ui.global::<Theme>();
+        t.set_choice(s.appearance.theme);
+        t.set_calm(s.appearance.calm);
+        ui.set_start_fullscreen(s.fullscreen);
+        ui.set_start_overlay(s.overlay);
+        ui.set_start_clipboard(s.clipboard);
+        ui.set_keep_log(s.log);
+    }
+    connect(&ui, &app);
+    list(&ui, &app);
+    let timer = Timer::default();
+    {
+        let (w, app) = (ui.as_weak(), app.clone());
+        timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
+            if let Some(ui) = w.upgrade() {
+                update(&ui, &app);
+            }
+        });
+    }
+    ui.run()?;
+    drop(timer);
+    disconnect(&app);
+    Ok(())
+}
+
+fn list(ui: &ClientWindow, app: &App) {
+    let s = app.settings.lock();
+    let v = app
+        .trust
+        .list()
+        .into_iter()
+        .map(|(f, n)| {
+            let id = f.to_string();
+            let d = s.desktops.iter().find(|d| d.fingerprint == id).cloned().unwrap_or_default();
+            Desktop { name: n.into(), id: id.into(), address: d.address.into(), when: when_words(d.used_unix_ms).into() }
+        })
+        .collect();
+    ui.set_desktops(model(v));
+}
+
+fn remember(app: &App, f: &Fingerprint, address: &str, used: bool) {
+    let mut s = app.settings.lock();
+    let id = f.to_string();
+    let i = s.desktops.iter().position(|d| d.fingerprint == id).unwrap_or_else(|| {
+        s.desktops.push(SavedDesktop { fingerprint: id, ..Default::default() });
+        s.desktops.len() - 1
+    });
+    let d = &mut s.desktops[i];
+    d.address = address.into();
+    if used {
+        d.used_unix_ms = unix_ms();
+    }
+    save(&app.dir, &*s);
+}
+
+fn open(ui: &ClientWindow, app: &Arc<App>, id: &str) {
+    if app.running.lock().is_some() {
+        return;
+    }
+    let Some((pin, name)) = app.trust.list().into_iter().find(|(f, _)| f.to_string() == id) else { return };
+    ui.set_message("".into());
+    ui.set_hint("".into());
+    ui.set_current(name.as_str().into());
+    ui.set_state("connecting".into());
+    ui.set_tier(0);
+    let saved = app.settings.lock().desktops.iter().find(|d| d.fingerprint == id).and_then(|d| d.address.parse::<IpAddr>().ok());
+    let (a, w) = (app.clone(), ui.as_weak());
+    app.rt.spawn(async move {
+        // The remembered address is usually right; asking the network costs
+        // little and finds a desktop that has a new one.
+        let mut hosts: Vec<SocketAddr> = saved.map(|i| SocketAddr::new(i, DEFAULT_PORT)).into_iter().collect();
+        for f in search(DEFAULT_FIND_PORT, &[pin], loopback(), Duration::from_millis(500)).await {
+            let at = SocketAddr::new(f.ip, f.port);
+            if f.known.is_some() && f.port != 0 && !hosts.contains(&at) {
+                hosts.insert(0, at);
+            }
+        }
+        let r = if hosts.is_empty() {
+            Err(anyhow::anyhow!("{name} did not answer. Is it on, and does Homewire there say it is ready?"))
+        } else {
+            launch(&a, pin, &name, hosts)
+        };
+        if let Err(e) = r {
+            let _ = w.upgrade_in_event_loop(move |ui| {
+                ui.set_message(format!("{e:#}").into());
+                ui.set_state("idle".into());
+            });
+        }
+    });
+}
+
+fn launch(app: &App, pin: Fingerprint, name: &str, hosts: Vec<SocketAddr>) -> Result<()> {
+    let s = app.settings.lock().clone();
+    let order = Order {
+        pin: pin.to_string(),
+        hosts,
+        fullscreen: s.fullscreen,
+        overlay: s.overlay,
+        clipboard: s.clipboard,
+        log_dir: s.log.then(|| app.dir.join("logs")),
+    };
+    let mut g = app.running.lock();
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .arg("--viewer")
+        .arg(serde_json::to_string(&order)?)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("cannot open the picture window")?;
+    let stdin = child.stdin.take().context("no input pipe")?;
+    let stdout = child.stdout.take().context("no output pipe")?;
+    let stderr = child.stderr.take().context("no error pipe")?;
+    let last = Arc::new(Mutex::new(None));
+    let errors = Arc::new(Mutex::new(String::new()));
+    {
+        let last = last.clone();
+        std::thread::spawn(move || {
+            for l in BufReader::new(stdout).lines() {
+                let Ok(l) = l else { return };
+                if let Ok(r) = serde_json::from_str::<Report>(&l) {
+                    *last.lock() = Some(r);
+                }
+            }
+        });
+    }
+    {
+        let errors = errors.clone();
+        std::thread::spawn(move || {
+            let mut b = [0u8; 4096];
+            let mut r = stderr;
+            while let Ok(n) = r.read(&mut b) {
+                if n == 0 {
+                    return;
+                }
+                let mut e = errors.lock();
+                if e.len() < 16_384 {
+                    e.push_str(&String::from_utf8_lossy(&b[..n]));
+                }
+            }
+        });
+    }
+    *g = Some(Running {
+        child,
+        stdin,
+        name: name.into(),
+        fingerprint: pin,
+        last,
+        errors,
+        history: Vec::new(),
+        sampled: Instant::now(),
+        saved: false,
+    });
+    Ok(())
+}
+
+fn tell(app: &App, c: Control) {
+    if let Some(r) = app.running.lock().as_mut() {
+        if let Ok(j) = serde_json::to_string(&c) {
+            let _ = writeln!(r.stdin, "{j}").and_then(|()| r.stdin.flush());
+        }
+    }
+}
+
+fn disconnect(app: &App) {
+    tell(app, Control::Quit);
+    let Some(mut r) = app.running.lock().take() else { return };
+    // It says goodbye to the desktop first; a second is plenty.
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(1500) {
+        if matches!(r.child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = r.child.kill();
+    let _ = r.child.wait();
+}
+
+/// Turns the engine's reasons into advice. The flag says the desktop refused.
+fn advice(reason: &str) -> (bool, &'static str) {
+    let has = |t: &str| reason.contains(t);
+    if has("does not trust") || has("allowlist") {
+        (true, "It does not know this laptop, or removed it. Pair again under Desktops.")
+    } else if has("kill switch") {
+        (true, "Somebody blocked all connections there. Homewire connects as soon as they are allowed again.")
+    } else if has("busy") {
+        (true, "Another laptop is connected, or this one was disconnected there.")
+    } else if has("does not answer") || has("timed out") || has("no route") || has("network changed") {
+        (false, "It does not answer yet. Is it on, and does Homewire there say it is ready?")
+    } else {
+        (false, "")
+    }
+}
+
+fn update(ui: &ClientWindow, app: &Arc<App>) {
+    let mut g = app.running.lock();
+    let Some(r) = g.as_mut() else { return };
+    if let Ok(Some(status)) = r.child.try_wait() {
+        let why = r.errors.lock().lines().last().unwrap_or_default().to_string();
+        ui.set_message(if status.success() || why.is_empty() { "".into() } else { format!("The picture window closed: {why}").into() });
+        ui.set_state("idle".into());
+        *g = None;
+        drop(g);
+        list(ui, app);
+        return;
+    }
+    let Some(rep) = r.last.lock().clone() else { return };
+    let x = &rep.sample;
+    ui.set_current(r.name.as_str().into());
+    let up = matches!(x.state.as_str(), "connected" | "silent");
+    let (refused, hint) = advice(&x.last_disconnect);
+    let state = if up {
+        "connected"
+    } else if refused {
+        "refused"
+    } else if x.disconnects > 0 {
+        "reconnecting"
+    } else {
+        "connecting"
+    };
+    ui.set_state(state.into());
+    ui.set_hint(hint.into());
+    ui.set_wifi(x.link_type == "Wi-Fi");
+    ui.set_link(match x.link_type.as_str() {
+        "Ethernet" => "cable".into(),
+        "Wi-Fi" => "Wi-Fi".into(),
+        _ => "your network".into(),
+    });
+    ui.set_fps(if up && x.decode_fps < 1.0 { "Still picture".into() } else { format!("{:.0}", x.decode_fps).into() });
+    ui.set_delay(if up { format!("{:.0} ms", x.rtt_ms).into() } else { "No answer".into() });
+    ui.set_traffic(format!("{:.1} Mbit/s", x.recv_mbps).into());
+    ui.set_quality(quality_words(&x.tier_name).into());
+    ui.set_cpu(format!("{:.0}%", x.client_cpu / homewire_proto::proc::cores() as f32).into());
+    let mut d = Vec::new();
+    let plural = |n: u64, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+    if x.migrations > 0 {
+        d.push(plural(x.migrations, "switch between networks without a break", "switches between networks without a break"));
+    }
+    if x.disconnects > 0 {
+        d.push(format!("{}, the last for {:.1} s", plural(x.disconnects, "interruption", "interruptions"), x.last_outage_ms / 1000.0));
+    }
+    ui.set_drops(if d.is_empty() { "".into() } else { (d.join(". ") + ".").into() });
+    ui.set_tier(rep.tier_lock.map_or(0, |t| i32::from(t) + 1));
+    ui.set_fullscreen(rep.view.fullscreen);
+    ui.set_overlay(rep.view.overlay);
+    ui.set_mouse(rep.view.mouse_captured);
+    ui.set_clip_on(rep.clipboard);
+    if r.sampled.elapsed() >= Duration::from_secs(1) {
+        r.sampled = Instant::now();
+        r.history.push(if up { (x.rtt_ms / 80.0).clamp(0.0, 1.0) } else { 1.0 });
+        if r.history.len() > 60 {
+            r.history.remove(0);
+        }
+        // Filled from the right, so the newest is always in the same place.
+        let mut h = vec![0.0; 60 - r.history.len()];
+        h.extend_from_slice(&r.history);
+        ui.set_history(model(h));
+    }
+    if up && !r.saved {
+        r.saved = true;
+        let ip = x.host_addr.parse::<SocketAddr>().map(|a| a.ip().to_string()).unwrap_or_default();
+        remember(app, &r.fingerprint, &ip, true);
+    }
+}
+
+fn connect(ui: &ClientWindow, app: &Arc<App>) {
+    {
+        let (w, a) = (ui.as_weak(), app.clone());
+        ui.on_connect(move |id| {
+            if let Some(ui) = w.upgrade() {
+                open(&ui, &a, &id);
+            }
+        });
+    }
+    {
+        let (w, a) = (ui.as_weak(), app.clone());
+        ui.on_disconnect(move || {
+            let (w, a) = (w.clone(), a.clone());
+            // Off the window's thread, so it does not freeze meanwhile.
+            std::thread::spawn(move || {
+                disconnect(&a);
+                let _ = w.upgrade_in_event_loop(move |ui| {
+                    ui.set_state("idle".into());
+                    list(&ui, &a);
+                });
+            });
+        });
+    }
+    {
+        let a = app.clone();
+        ui.on_control(move |c| {
+            tell(&a, match c.as_str() {
+                "fullscreen" => Control::ToggleFullscreen,
+                "monitor" => Control::NextMonitor,
+                "clipboard" => Control::ToggleClipboard,
+                "mouse" => Control::ToggleMouse,
+                "overlay" => Control::ToggleOverlay,
+                _ => Control::Refresh,
+            });
+        });
+    }
+    {
+        let a = app.clone();
+        ui.on_pick_tier(move |i| tell(&a, Control::Tier(u8::try_from(i - 1).ok())));
+    }
+    {
+        let (w, a) = (ui.as_weak(), app.clone());
+        ui.on_forget(move |id| {
+            if let Ok(f) = id.parse() {
+                let _ = a.trust.remove(&f);
+                let mut s = a.settings.lock();
+                s.desktops.retain(|d| d.fingerprint != id.as_str());
+                save(&a.dir, &*s);
+            }
+            if let Some(ui) = w.upgrade() {
+                list(&ui, &a);
+            }
+        });
+    }
+    {
+        let (w, a) = (ui.as_weak(), app.clone());
+        ui.on_settings_changed(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let mut s = a.settings.lock();
+            s.fullscreen = ui.get_start_fullscreen();
+            s.overlay = ui.get_start_overlay();
+            s.clipboard = ui.get_start_clipboard();
+            s.log = ui.get_keep_log();
+            save(&a.dir, &*s);
+        });
+    }
+    {
+        let (w, a) = (ui.as_weak(), app.clone());
+        ui.on_theme_changed(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let t = ui.global::<Theme>();
+            let mut s = a.settings.lock();
+            s.appearance = Appearance { theme: t.get_choice(), calm: t.get_calm() };
+            save(&a.dir, &*s);
+        });
+    }
+    {
+        let a = app.clone();
+        ui.on_open_logs(move || {
+            let d = a.dir.join("logs");
+            let _ = std::fs::create_dir_all(&d);
+            system::open_folder(&d);
+        });
+    }
+    {
+        let (w, a) = (ui.as_weak(), app.clone());
+        ui.on_add(move || {
+            if let Some(ui) = w.upgrade() {
+                ui.set_nearby(model(Vec::new()));
+                ui.set_adding("search".into());
+                look(&a, ui.as_weak());
+            }
+        });
+    }
+    {
+        let (w, a) = (ui.as_weak(), app.clone());
+        ui.on_add_cancel(move || {
+            a.answer.lock().take();
+            if let Some(t) = a.adding.lock().take() {
+                t.abort();
+            }
+            if let Some(ui) = w.upgrade() {
+                ui.set_adding("none".into());
+                list(&ui, &a);
+            }
+        });
+    }
+    {
+        let (w, a) = (ui.as_weak(), app.clone());
+        ui.on_add_pick(move |address| {
+            if let Some(ui) = w.upgrade() {
+                ui.set_adding("busy".into());
+                pair(&a, ui.as_weak(), address.trim().to_string());
+            }
+        });
+    }
+    {
+        let (w, a) = (ui.as_weak(), app.clone());
+        ui.on_add_answer(move |yes| {
+            if let Some(t) = a.answer.lock().take() {
+                let _ = t.send(yes);
+            }
+            if let (Some(ui), true) = (w.upgrade(), yes) {
+                ui.set_adding("answered".into());
+            }
+        });
+    }
+}
+
+fn swap(app: &App, t: JoinHandle<()>) {
+    if let Some(old) = app.adding.lock().replace(t) {
+        old.abort();
+    }
+}
+
+/// Lists desktops that are waiting to be paired, until something is chosen.
+fn look(app: &Arc<App>, w: Weak<ClientWindow>) {
+    let t = app.rt.spawn(async move {
+        let mut shown: Vec<(String, String)> = Vec::new();
+        loop {
+            let mut now: Vec<(String, String)> = Vec::new();
+            for f in search(DEFAULT_FIND_PORT, &[], loopback(), Duration::from_millis(900)).await {
+                // A desktop with cable and Wi-Fi answers twice; once is enough.
+                if let Some((_, n)) = f.pairing.filter(|(_, n)| !now.iter().any(|(m, _)| m == n)) {
+                    now.push((homewire_proto::compare::clean_name(&n), f.ip.to_string()));
+                }
+            }
+            if now != shown {
+                shown.clone_from(&now);
+                let _ = w.upgrade_in_event_loop(move |ui| {
+                    ui.set_nearby(model(now.into_iter().map(|(n, a)| Nearby { name: n.into(), address: a.into() }).collect()));
+                });
+            }
+        }
+    });
+    swap(app, t);
+}
+
+fn pair(app: &Arc<App>, w: Weak<ClientWindow>, address: String) {
+    let a = app.clone();
+    let t = app.rt.spawn(async move {
+        let fail = |text: String| {
+            let _ = w.upgrade_in_event_loop(move |ui| {
+                ui.set_pair_error(text.into());
+                ui.set_adding("error".into());
+            });
+        };
+        let Ok(ip) = address.parse::<IpAddr>() else {
+            return fail(format!("{address} is not an address. It looks like 192.168.1.20 and is shown on the desktop."));
+        };
+        let (tx, rx) = oneshot::channel();
+        *a.answer.lock() = Some(tx);
+        let w2 = w.clone();
+        let show = move |name: String, digits: String| {
+            let _ = w2.upgrade_in_event_loop(move |ui| {
+                ui.set_pair_name(name.into());
+                ui.set_digits(characters(&digits));
+                ui.set_adding("show".into());
+            });
+        };
+        let at = SocketAddr::new(ip, DEFAULT_PAIR_PORT);
+        match homewire_client::pair::compare(&a.id, &a.trust, at, &computer_name(), show, rx).await {
+            Ok(Some((name, f))) => {
+                remember(&a, &f, &ip.to_string(), false);
+                let _ = w.upgrade_in_event_loop(move |ui| {
+                    ui.set_pair_name(name.into());
+                    ui.set_adding("done".into());
+                });
+            }
+            Ok(None) => fail("The numbers were not confirmed on both computers. Nothing was changed.".into()),
+            Err(e) => fail(if format!("{e:#}").contains("cancelled") {
+                "The desktop cancelled. Nothing was changed.".into()
+            } else {
+                "The desktop did not answer. Check that it shows Pair a laptop and that its firewall lets Homewire in: on the desktop, open Check.".into()
+            }),
+        }
+    });
+    swap(app, t);
+}

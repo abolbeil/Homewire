@@ -1,0 +1,61 @@
+import { Palette } from "std-widgets.slint";
+import "../assets/fonts/AtkinsonHyperlegibleNext-Regular.ttf";
+import "../assets/fonts/AtkinsonHyperlegibleNext-Medium.ttf";
+import "../assets/fonts/AtkinsonHyperlegibleNext-SemiBold.ttf";
+import "../assets/fonts/AtkinsonHyperlegibleNext-Bold.ttf";
+
+export global Theme {
+    // 0 follows the system, 1 light, 2 dark
+    in-out property <int> choice: 0;
+    in-out property <bool> calm: false;
+    out property <bool> dark: choice == 2 || (choice == 0 && Palette.color-scheme == ColorScheme.dark);
+    out property <string> font: "Atkinson Hyperlegible Next";
+    out property <color> page: dark ? #0f1c27 : #ffffff;
+    out property <color> rail: dark ? #162633 : #eaf0f4;
+    out property <color> field: dark ? #1d303e : #eef3f6;
+    out property <color> field-hover: dark ? #27404f : #e0e9ee;
+    out property <color> line: dark ? #2b4152 : #cfdae1;
+    out property <color> ink: dark ? #e9f0f4 : #12293b;
+    out property <color> soft: dark ? #a3b6c3 : #50657a;
+    out property <color> act: dark ? #7db4f0 : #1f5f9e;
+    out property <color> act-hover: dark ? #9bc6f5 : #184d82;
+    out property <color> on-act: dark ? #0c1a26 : #ffffff;
+    out property <color> good: dark ? #6fd08c : #26793f;
+    out property <color> warn: dark ? #f3bd4e : #946000;
+    out property <color> bad: dark ? #ff8f85 : #b3322a;
+    // The earth wire of a house: green and yellow.
+    out property <color> earth-green: #3fa35d;
+    out property <color> earth-yellow: #f2c230;
+    out property <duration> quick: calm ? 0ms : 160ms;
+}
+
+export global Icons {
+    out property <image> home: @image-url("../assets/icons/home.svg");
+    out property <image> laptop: @image-url("../assets/icons/laptop.svg");
+    out property <image> desktop: @image-url("../assets/icons/desktop.svg");
+    out property <image> check: @image-url("../assets/icons/check.svg");
+    out property <image> shield: @image-url("../assets/icons/shield.svg");
+    out property <image> gear: @image-url("../assets/icons/gear.svg");
+    out property <image> lock: @image-url("../assets/icons/lock.svg");
+    out property <image> unlock: @image-url("../assets/icons/unlock.svg");
+    out property <image> wifi: @image-url("../assets/icons/wifi.svg");
+    out property <image> cable: @image-url("../assets/icons/cable.svg");
+    out property <image> plus: @image-url("../assets/icons/plus.svg");
+    out property <image> trash: @image-url("../assets/icons/trash.svg");
+    out property <image> play: @image-url("../assets/icons/play.svg");
+    out property <image> stop: @image-url("../assets/icons/stop.svg");
+    out property <image> x: @image-url("../assets/icons/x.svg");
+    out property <image> full: @image-url("../assets/icons/full.svg");
+    out property <image> chart: @image-url("../assets/icons/chart.svg");
+    out property <image> clip: @image-url("../assets/icons/clip.svg");
+    out property <image> mouse: @image-url("../assets/icons/mouse.svg");
+    out property <image> screens: @image-url("../assets/icons/screens.svg");
+    out property <image> refresh: @image-url("../assets/icons/refresh.svg");
+    out property <image> key: @image-url("../assets/icons/key.svg");
+    out property <image> warn: @image-url("../assets/icons/warn.svg");
+    out property <image> search: @image-url("../assets/icons/search.svg");
+    out property <image> sun: @image-url("../assets/icons/sun.svg");
+    out property <image> moon: @image-url("../assets/icons/moon.svg");
+    out property <image> auto: @image-url("../assets/icons/auto.svg");
+    out property <image> help: @image-url("../assets/icons/help.svg");
+}

@@ -17,7 +17,7 @@ use anyhow::{bail, Result};
 use homewire_proto::clip::{Clip, SystemClip};
 use homewire_proto::discover::search;
 use homewire_proto::identity::{Fingerprint, Identity};
-use homewire_proto::net::{is_lan, link_for, route_source, Link};
+use homewire_proto::net::{is_lan, link_for, route_source, Link, LinkKind};
 use homewire_proto::{now_us, DEFAULT_FIND_PORT};
 use homewire_proto::proc::{cores, rss_bytes, CpuMeter};
 use homewire_proto::telemetry::{unix_ms, Rate, Sample};
@@ -683,12 +683,17 @@ async fn frames(
 /// host pauses when too many frames are unconfirmed, so losing the last
 /// confirmation would otherwise stop the picture for good.
 fn send_feedback(s: &Shared, conn: &quinn::Connection) {
+    let (cpu, wifi) = {
+        let x = s.sample.lock();
+        (x.client_cpu, x.link_type == LinkKind::WiFi.label())
+    };
     let fb = Feedback {
         received: s.n.received.load(Relaxed),
         decode_queue: s.n.queue.load(Relaxed).min(255) as u8,
         decode_us: s.n.decode_us_avg.load(Relaxed),
-        cpu: s.sample.lock().client_cpu,
+        cpu,
         cores: cores().min(255) as u8,
+        wifi,
     };
     let _ = conn.send_datagram(wire::encode(&Dgram::Feedback(fb)).into());
 }

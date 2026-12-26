@@ -164,6 +164,8 @@ pub struct Feedback {
     /// Client process CPU, percent of one core.
     pub cpu: f32,
     pub cores: u8,
+    /// The laptop is on Wi-Fi; only for display.
+    pub wifi: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

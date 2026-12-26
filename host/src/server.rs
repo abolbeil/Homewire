@@ -82,11 +82,13 @@ pub struct Peer {
     pub since_unix_ms: u64,
     pub rtt_ms: f32,
     pub sent_mbps: f32,
+    pub wifi: bool,
     pub telemetry: HostTelemetry,
 }
 
 struct Session {
     id: u64,
+    name: String,
     client: Fingerprint,
     token: Token,
     /// The token before a periodic rotation, valid until the new one is used:
@@ -211,6 +213,13 @@ impl Host {
     }
     pub fn peer(&self) -> Option<Peer> {
         self.s.peer.lock().as_ref().map(|p| p.1.clone())
+    }
+    /// The laptop whose connection broke and that may still resume.
+    pub fn waiting_for(&self) -> Option<String> {
+        let g = self.s.session.lock();
+        let x = g.as_ref()?;
+        let open = x.conn.is_none() && x.expires.is_some_and(|e| e > Instant::now());
+        open.then(|| x.name.clone())
     }
     /// Ends the current session without locking. The laptop may come back.
     pub fn disconnect(&self) {
@@ -443,6 +452,7 @@ async fn serve(s: &Arc<Shared>, conn: &quinn::Connection) -> Result<()> {
                 abr.set_lock(lock_tier);
                 *g = Some(Session {
                     id,
+                    name: homewire_proto::compare::clean_name(&name),
                     client: fp,
                     token,
                     previous: None,
@@ -679,8 +689,22 @@ async fn serve(s: &Arc<Shared>, conn: &quinn::Connection) -> Result<()> {
             _ => "client said goodbye".into(),
         },
     };
+    // Leaving on purpose ends the session; only an interruption keeps it.
+    let on_purpose = match conn.close_reason() {
+        None => true, // the goodbye message came first
+        Some(quinn::ConnectionError::ApplicationClosed(c)) => {
+            matches!(c.error_code.into_inner() as u32, close::NORMAL | close::PANIC)
+        }
+        Some(_) => false,
+    };
     conn.close(close::NORMAL.into(), b"");
     tasks.shutdown().await;
+    if on_purpose {
+        let mut g = s.session.lock();
+        if g.as_ref().is_some_and(|x| x.conn.as_ref().is_some_and(|(i, _)| *i == conn_id)) {
+            *g = None;
+        }
+    }
     s.events.push("session", format!("{who} left: {why}"));
     Ok(())
 }
@@ -836,6 +860,7 @@ async fn tick(
             p.address = conn.remote_address().ip().to_string();
             p.rtt_ms = rtt;
             p.sent_mbps = sent_kbps / 1000.0;
+            p.wifi = f.wifi;
             p.telemetry = tel.clone();
         }
         out.send(HostMsg::Telemetry(Box::new(tel))).await?;

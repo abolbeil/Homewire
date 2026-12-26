@@ -1,0 +1,245 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Txt, Soft, Title, Head, Icon, Btn, Look, Switch, Choice, Setting, Fact, Tab, ThemeButton, House, Wire, Note, Digits, Sheet } from "parts.slint";
+
+export struct Known { name: string, id: string, short: string }
+export struct Check { title: string, detail: string, state: int, action: string }
+
+export component HostWindow inherits Window {
+    title: "Homewire on this desktop";
+    icon: @image-url("../assets/app-host.svg");
+    preferred-width: 1000px; preferred-height: 720px;
+    min-width: 980px; min-height: 660px;
+    background: Theme.page;
+    default-font-family: Theme.font;
+
+    in-out property <int> page;
+    // off, starting, ready, connected, away, locked, error
+    in property <string> state: "off";
+    in property <string> message;
+    in property <string> laptop;
+    in property <bool> wifi;
+    in property <string> address;
+    in property <bool> unsupported;
+    in property <string> fps; in property <string> delay; in property <string> traffic; in property <string> quality; in property <string> encoder; in property <string> since;
+    in property <[Known]> laptops;
+    in property <bool> needs-attention;
+
+    // none, waiting, show, answered, done, error
+    in-out property <string> pairing: "none";
+    in property <string> pair-name;
+    in property <[string]> digits;
+    in property <string> pair-error;
+
+    in property <[Check]> checks;
+    in property <bool> checking;
+
+    in property <[string]> monitors;
+    in-out property <int> monitor;
+    in-out property <int> resolution;
+    in-out property <int> bandwidth;
+    in-out property <bool> control: true;
+    in-out property <bool> clipboard;
+    in-out property <bool> autostart;
+    in-out property <bool> restart-needed;
+    in property <bool> elevated;
+    in-out property <bool> ask-close;
+
+    callback share-start(); callback share-stop(); callback lock(); callback unlock(); callback disconnect();
+    callback pair(); callback pair-cancel(); callback pair-answer(bool); callback forget(string);
+    callback run-checks(); callback fix(int); callback settings-changed(); callback autostart-changed();
+    callback restart-elevated(); callback theme-changed(); callback quit(); callback minimize();
+
+    HorizontalLayout {
+        Rectangle {
+            width: 100px;
+            background: Theme.rail;
+            VerticalLayout {
+                padding: 8px; padding-top: 16px; padding-bottom: 14px; spacing: 6px;
+                Tab { icon: Icons.home; text: "Home"; current: root.page == 0; clicked => { root.page = 0; } }
+                Tab { icon: Icons.laptop; text: "Laptops"; current: root.page == 1; clicked => { root.page = 1; } }
+                Tab { icon: Icons.shield; text: "Check"; current: root.page == 2; alert: root.needs-attention; clicked => { root.page = 2; } }
+                Tab { icon: Icons.gear; text: "Settings"; current: root.page == 3; clicked => { root.page = 3; } }
+                Rectangle { vertical-stretch: 1; }
+                ThemeButton { changed => { root.theme-changed(); } }
+            }
+        }
+        Rectangle {
+            if root.page == 0: VerticalLayout {
+                House {
+                    mode: state == "connected" ? Wire.connected : state == "away" ? Wire.broken : state == "locked" ? Wire.blocked : state == "ready" || state == "starting" ? Wire.waiting : Wire.idle;
+                    wifi: root.wifi;
+                    sharing: state != "off" && state != "error" && state != "locked";
+                }
+                VerticalLayout {
+                    padding: 36px; padding-top: 22px; spacing: 22px;
+                    HorizontalLayout {
+                        spacing: 24px;
+                        VerticalLayout {
+                            horizontal-stretch: 1; spacing: 6px; alignment: center;
+                            Title {
+                                text: state == "connected" ? root.laptop + " is connected"
+                                    : state == "away" ? "Waiting for " + root.laptop + " to come back"
+                                    : state == "locked" ? "Nobody can connect"
+                                    : state == "ready" ? "Ready for your laptop"
+                                    : state == "starting" ? "Starting"
+                                    : state == "error" ? "Sharing could not start"
+                                    : "Not sharing";
+                            }
+                            Soft {
+                                font-size: 16px;
+                                text: state == "connected" ? "It sees this screen" + (root.control ? " and controls mouse and keyboard." : ". It cannot control anything.")
+                                    : state == "away" ? "The connection was interrupted. It continues by itself when the laptop is reachable."
+                                    : state == "locked" ? "You blocked all connections. Allow them again whenever you like."
+                                    : state == "ready" ? (root.laptops.length == 0 ? "Pair your laptop once, then it can connect at any time." : "Open Homewire on the laptop and choose this desktop.")
+                                    : state == "error" ? root.message
+                                    : state == "starting" ? "Opening the network."
+                                    : "Your laptop cannot connect until you start sharing.";
+                            }
+                        }
+                        VerticalLayout { alignment: center; HorizontalLayout { spacing: 10px;
+                            if state == "off" || state == "error": Btn { big: true; look: Look.primary; icon: Icons.play; text: "Start sharing"; clicked => { root.share-start(); } }
+                            if state == "ready" && root.laptops.length == 0: Btn { big: true; look: Look.primary; icon: Icons.plus; text: "Pair a laptop"; clicked => { root.pair(); } }
+                            if state == "locked": Btn { big: true; look: Look.primary; icon: Icons.unlock; text: "Allow connections"; clicked => { root.unlock(); } }
+                            if state == "connected" || state == "away": Btn { big: true; look: Look.danger; icon: Icons.lock; text: "Block now"; clicked => { root.lock(); } }
+                        } }
+                    }
+                    if state == "connected": HorizontalLayout {
+                        spacing: 18px;
+                        Fact { name: "Connected for"; value: root.since; }
+                        Fact { name: "Frames per second"; value: root.fps; }
+                        Fact { name: "Network delay"; value: root.delay; }
+                        Fact { name: "Traffic"; value: root.traffic; }
+                        Fact { name: "Quality"; value: root.quality; }
+                    }
+                    if state == "connected": Soft { text: "Video is made by " + root.encoder + "."; font-size: 14px; }
+                    if state == "ready" && root.address != "": Soft { text: "This desktop's address is " + root.address + "."; font-size: 14px; }
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        if state != "off" && state != "error": Btn { icon: Icons.stop; text: "Stop sharing"; clicked => { root.share-stop(); } }
+                        if state == "ready": Btn { icon: Icons.lock; text: "Block now"; clicked => { root.lock(); } }
+                        if state == "connected": Btn { icon: Icons.x; text: "Disconnect"; clicked => { root.disconnect(); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        Soft { text: "Ctrl+Alt+Shift+F12 blocks everything at once, from any program."; font-size: 14px; vertical-alignment: center; wrap: no-wrap; }
+                    }
+                }
+            }
+
+            if root.page == 1: VerticalLayout {
+                padding: 36px; spacing: 8px;
+                HorizontalLayout {
+                    VerticalLayout { horizontal-stretch: 1; spacing: 6px;
+                        Title { text: "Laptops"; }
+                        Soft { text: "Only laptops in this list can connect."; font-size: 16px; }
+                    }
+                    VerticalLayout { alignment: center; Btn { big: true; look: Look.primary; icon: Icons.plus; text: "Pair a laptop"; clicked => { root.pair(); } } }
+                }
+                Rectangle { height: 10px; }
+                if root.laptops.length == 0: VerticalLayout { padding-top: 40px; spacing: 14px; alignment: start;
+                    HorizontalLayout { alignment: center; Icon { source: Icons.laptop; size: 72px; tint: Theme.line; } }
+                    Soft { text: "No laptop is paired yet. Have the laptop next to you and choose Pair a laptop."; horizontal-alignment: center; font-size: 16px; }
+                }
+                if root.laptops.length > 0: ScrollView { vertical-stretch: 1; VerticalLayout { alignment: start;
+                    for l in root.laptops: Setting {
+                        title: l.name;
+                        detail: "Identity " + l.short;
+                        Btn { icon: Icons.trash; text: "Remove"; clicked => { root.forget(l.id); } }
+                    }
+                } }
+            }
+
+            if root.page == 2: VerticalLayout {
+                padding: 36px; spacing: 8px;
+                HorizontalLayout {
+                    VerticalLayout { horizontal-stretch: 1; spacing: 6px;
+                        Title { text: "Check this desktop"; }
+                        Soft { text: "Looks at the network, the firewall and the graphics card. Your screen flickers for nobody else; nothing is sent."; font-size: 16px; }
+                    }
+                    VerticalLayout { alignment: center; Btn { big: true; look: Look.primary; icon: Icons.refresh; text: root.checking ? "Checking" : "Check now"; enabled: !root.checking; clicked => { root.run-checks(); } } }
+                }
+                Rectangle { height: 10px; }
+                ScrollView { vertical-stretch: 1; VerticalLayout { alignment: start;
+                    for c[i] in root.checks: Rectangle { VerticalLayout {
+                        HorizontalLayout { padding-top: 14px; padding-bottom: 14px; spacing: 16px;
+                            VerticalLayout { alignment: center; Rectangle { width: 34px; height: 34px; border-radius: 17px;
+                                property <color> tint: c.state == 1 ? Theme.good : c.state == 2 ? Theme.warn : c.state == 3 ? Theme.bad : Theme.soft;
+                                background: tint.with-alpha(16%);
+                                Icon { size: 19px; tint: parent.tint; source: c.state == 1 ? Icons.check : c.state == 0 ? Icons.search : Icons.warn; }
+                            } }
+                            VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 2px;
+                                Txt { text: c.title; font-weight: 600; }
+                                Soft { text: c.detail; font-size: 14px; }
+                            }
+                            if c.action != "": VerticalLayout { alignment: center; Btn { look: Look.primary; text: c.action; clicked => { root.fix(i); } } }
+                        }
+                        Rectangle { height: 1px; background: Theme.line; }
+                    } }
+                } }
+            }
+
+            if root.page == 3: VerticalLayout {
+                padding: 36px; spacing: 8px;
+                Title { text: "Settings"; }
+                if root.restart-needed: Note { icon: Icons.refresh; tint: Theme.act; text: "Applies when sharing starts again. A connected laptop drops for a second.";
+                    Btn { look: Look.primary; text: "Restart sharing"; clicked => { root.share-stop(); root.share-start(); } } }
+                ScrollView { vertical-stretch: 1; VerticalLayout { alignment: start; padding-right: 12px;
+                    if root.monitors.length > 1: Setting { title: "Screen"; detail: "Which screen the laptop sees first. It can switch while connected."; Choice { options: root.monitors; index: root.monitor; picked(i) => { root.monitor = i; root.settings-changed(); } } }
+                    Setting { title: "Sharpest picture"; detail: "Higher needs a stronger laptop. Homewire goes lower by itself when it has to."; Choice { options: ["720p", "1080p", "1440p", "4K"]; index: root.resolution; picked(i) => { root.resolution = i; root.settings-changed(); } } }
+                    Setting { title: "Most network traffic"; detail: "Lower it if others in the house need the Wi-Fi."; Choice { options: ["10 Mbit/s", "30 Mbit/s", "60 Mbit/s"]; index: root.bandwidth; picked(i) => { root.bandwidth = i; root.settings-changed(); } } }
+                    Setting { title: "Laptop controls mouse and keyboard"; detail: "When off, the laptop can only watch."; Switch { label: "Laptop controls mouse and keyboard"; on: root.control; toggled => { root.control = !root.control; root.settings-changed(); } } }
+                    Setting { title: "Share the clipboard"; detail: "Text you copy on one computer can be pasted on the other. The laptop has to switch it on too."; Switch { label: "Share the clipboard"; on: root.clipboard; toggled => { root.clipboard = !root.clipboard; root.settings-changed(); } } }
+                    if !root.unsupported: Setting { title: "Start when I sign in"; detail: "Opens minimised and starts sharing."; Switch { label: "Start when I sign in"; on: root.autostart; toggled => { root.autostart = !root.autostart; root.autostart-changed(); } } }
+                    if !root.unsupported: Setting { title: "Control administrator windows"; detail: root.elevated ? "On until you close Homewire." : "Windows keeps programs that run as administrator out of reach unless Homewire does too."; if !root.elevated: Btn { icon: Icons.shield; text: "Restart as administrator"; clicked => { root.restart-elevated(); } } }
+                    Setting { title: "Appearance"; Choice { options: ["Follow Windows", "Light", "Dark"]; index: Theme.choice; picked(i) => { Theme.choice = i; root.theme-changed(); } } }
+                    Setting { title: "Keep pictures still"; detail: "Stops the moving wire in the house picture."; Switch { label: "Keep pictures still"; on: Theme.calm; toggled => { Theme.calm = !Theme.calm; root.theme-changed(); } } }
+                } }
+            }
+        }
+    }
+
+    if root.pairing != "none": Sheet {
+        if root.pairing == "waiting": VerticalLayout { spacing: 20px;
+            Title { text: "Pair a laptop"; }
+            HorizontalLayout { spacing: 18px;
+                VerticalLayout { alignment: center; Icon { source: Icons.laptop; size: 72px; tint: Theme.act; } }
+                VerticalLayout { spacing: 10px; alignment: center; horizontal-stretch: 1;
+                    Txt { text: "1.  Open Homewire on the laptop."; font-size: 17px; wrap: word-wrap; }
+                    Txt { text: "2.  Choose Add a desktop, then this one."; font-size: 17px; wrap: word-wrap; }
+                    Txt { text: "3.  Compare the numbers on both screens."; font-size: 17px; wrap: word-wrap; }
+                }
+            }
+            Soft { text: "Both computers must be on your home network. If the laptop finds nothing, type this address there: " + root.address; }
+            HorizontalLayout { alignment: end; Btn { text: "Cancel"; clicked => { root.pair-cancel(); } } }
+        }
+        if root.pairing == "show" || root.pairing == "answered": VerticalLayout { spacing: 20px;
+            Title { text: "Does the laptop show this number?"; }
+            Digits { parts: root.digits; }
+            Soft { text: "The laptop calls itself " + root.pair-name + ". If the numbers differ, or you did not start this, choose Different."; }
+            if root.pairing == "answered": Note { icon: Icons.laptop; tint: Theme.act; text: "Now confirm on the laptop."; }
+            if root.pairing == "show": HorizontalLayout { spacing: 10px; alignment: end;
+                Btn { big: true; text: "Different"; clicked => { root.pair-answer(false); } }
+                Btn { big: true; look: Look.primary; icon: Icons.check; text: "They match"; clicked => { root.pair-answer(true); } }
+            }
+        }
+        if root.pairing == "done": VerticalLayout { spacing: 20px;
+            HorizontalLayout { spacing: 16px; VerticalLayout { alignment: center; Icon { source: Icons.check; size: 44px; tint: Theme.good; } }
+                Title { text: root.pair-name + " is paired"; vertical-alignment: center; } }
+            Soft { text: "It can connect from now on. You can remove it under Laptops."; font-size: 16px; }
+            HorizontalLayout { alignment: end; Btn { big: true; look: Look.primary; text: "Done"; clicked => { root.pair-cancel(); } } }
+        }
+        if root.pairing == "error": VerticalLayout { spacing: 20px;
+            Title { text: "Pairing stopped"; }
+            Soft { text: root.pair-error; font-size: 16px; }
+            HorizontalLayout { alignment: end; spacing: 10px; Btn { big: true; text: "Close"; clicked => { root.pair-cancel(); } } Btn { big: true; look: Look.primary; text: "Try again"; clicked => { root.pair(); } } }
+        }
+    }
+    if root.ask-close: Sheet {
+        Title { text: "Keep sharing?"; }
+        Soft { text: "The laptop can only connect while Homewire is open."; font-size: 16px; }
+        HorizontalLayout { alignment: end; spacing: 10px;
+            Btn { big: true; text: "Stop and close"; clicked => { root.quit(); } }
+            Btn { big: true; look: Look.primary; text: "Keep sharing, minimised"; clicked => { root.ask-close = false; root.minimize(); } }
+        }
+    }
+}

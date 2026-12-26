@@ -1,0 +1,242 @@
+import { ScrollView, LineEdit } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Txt, Soft, Title, Head, Icon, Btn, Look, Switch, Choice, Setting, Fact, Tab, ThemeButton, House, Wire, Note, Digits, Sheet } from "parts.slint";
+
+export struct Desktop { name: string, id: string, address: string, when: string }
+export struct Nearby { name: string, address: string }
+
+component KeyRow inherits Rectangle {
+    in property <string> key; in property <string> what;
+    HorizontalLayout { padding-top: 7px; padding-bottom: 7px; spacing: 18px;
+        Rectangle { width: 52px; height: 36px; border-radius: 7px; background: Theme.field; border-width: 1px; border-color: Theme.line;
+            Txt { text: root.key; font-weight: 700; font-size: 16px; } }
+        Txt { text: root.what; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+    }
+}
+
+export component ClientWindow inherits Window {
+    title: "Homewire on this laptop";
+    icon: @image-url("../assets/app-client.svg");
+    preferred-width: 1000px; preferred-height: 720px;
+    min-width: 980px; min-height: 660px;
+    background: Theme.page;
+    default-font-family: Theme.font;
+
+    in-out property <int> page;
+    // idle, connecting, connected, reconnecting, refused
+    in property <string> state: "idle";
+    in property <string> message;
+    in property <string> hint;
+    in property <bool> wifi;
+    in property <string> current;
+    in property <[Desktop]> desktops;
+    in property <string> fps; in property <string> delay; in property <string> traffic; in property <string> quality; in property <string> cpu; in property <string> link;
+    in property <string> drops;
+    in property <color> delay-tint: Theme.ink;
+    in property <[float]> history;
+    in property <int> tier; // 0 = automatic
+    in property <bool> fullscreen; in property <bool> overlay; in property <bool> mouse; in property <bool> clip-on; in property <bool> syskeys;
+
+    // none, search, busy, show, answered, done, error
+    in-out property <string> adding: "none";
+    in property <[Nearby]> nearby;
+    in property <string> pair-name;
+    in property <[string]> digits;
+    in property <string> pair-error;
+
+    in-out property <bool> start-fullscreen;
+    in-out property <bool> start-overlay;
+    in-out property <bool> start-clipboard;
+    in-out property <bool> keep-log;
+
+    callback connect(string); callback disconnect(); callback control(string); callback pick-tier(int);
+    callback add(); callback add-cancel(); callback add-pick(string); callback add-answer(bool); callback forget(string);
+    callback settings-changed(); callback theme-changed(); callback open-logs();
+
+    HorizontalLayout {
+        Rectangle {
+            width: 100px;
+            background: Theme.rail;
+            VerticalLayout {
+                padding: 8px; padding-top: 16px; padding-bottom: 14px; spacing: 6px;
+                Tab { icon: Icons.home; text: "Home"; current: root.page == 0; clicked => { root.page = 0; } }
+                Tab { icon: Icons.desktop; text: "Desktops"; current: root.page == 1; clicked => { root.page = 1; } }
+                Tab { icon: Icons.key; text: "Shortcuts"; current: root.page == 2; clicked => { root.page = 2; } }
+                Tab { icon: Icons.gear; text: "Settings"; current: root.page == 3; clicked => { root.page = 3; } }
+                Rectangle { vertical-stretch: 1; }
+                ThemeButton { changed => { root.theme-changed(); } }
+            }
+        }
+        Rectangle {
+            if root.page == 0: VerticalLayout {
+                House {
+                    mode: state == "connected" ? Wire.connected : state == "reconnecting" ? Wire.broken : state == "connecting" ? Wire.waiting : state == "refused" ? Wire.blocked : Wire.idle;
+                    wifi: root.wifi;
+                    sharing: state == "reconnecting";
+                }
+                VerticalLayout {
+                    padding: 36px; padding-top: 20px; spacing: 18px;
+                    HorizontalLayout {
+                        spacing: 24px;
+                        VerticalLayout {
+                            horizontal-stretch: 1; spacing: 6px; alignment: center;
+                            Title {
+                                text: state == "connected" ? "Connected to " + root.current
+                                    : state == "connecting" ? "Connecting to " + root.current
+                                    : state == "reconnecting" ? "Reconnecting to " + root.current
+                                    : state == "refused" ? root.current + " said no"
+                                    : root.desktops.length == 0 ? "Add your desktop" : "Ready to connect";
+                            }
+                            Soft {
+                                font-size: 16px;
+                                text: state == "connected" ? "Over " + root.link + ". The picture is in its own window."
+                                    : state == "connecting" ? (root.hint != "" ? root.hint : "Looking for it on your network.")
+                                    : state == "reconnecting" ? "The link was lost. Homewire keeps trying and continues where you were."
+                                    : state == "refused" ? root.hint
+                                    : root.message != "" ? root.message
+                                    : root.desktops.length == 0 ? "On the desktop, open Homewire and choose Pair a laptop. Then add it here." : "Your desktop must be on and sharing.";
+                            }
+                        }
+                        VerticalLayout { alignment: center;
+                            if state != "idle": Btn { big: true; look: state == "connected" ? Look.danger : Look.plain; icon: Icons.x; text: state == "connected" ? "Disconnect" : "Cancel"; clicked => { root.disconnect(); } }
+                            if state == "idle" && root.desktops.length == 0: Btn { big: true; look: Look.primary; icon: Icons.plus; text: "Add a desktop"; clicked => { root.add(); } }
+                        }
+                    }
+                    if state == "idle" && root.desktops.length > 0: ScrollView { vertical-stretch: 1; VerticalLayout { alignment: start;
+                        for d in root.desktops: Setting {
+                            title: d.name; detail: d.when;
+                            Btn { big: true; look: Look.primary; icon: Icons.play; text: "Connect"; clicked => { root.connect(d.id); } }
+                        }
+                    } }
+                    if state == "connected" || state == "reconnecting": HorizontalLayout {
+                        spacing: 18px;
+                        Fact { name: "Frames per second"; value: root.fps; }
+                        Fact { name: "Network delay"; value: root.delay; tint: root.delay-tint; }
+                        Fact { name: "Traffic"; value: root.traffic; }
+                        Fact { name: "Quality"; value: root.quality; }
+                        Fact { name: "This laptop's CPU"; value: root.cpu; }
+                        // Delay over the last minute.
+                        VerticalLayout { spacing: 4px; width: 150px;
+                            Soft { text: "Delay, last minute"; font-size: 13px; }
+                            HorizontalLayout { height: 26px; spacing: 1px;
+                                for v in root.history: Rectangle { horizontal-stretch: 1;
+                                    Rectangle { y: parent.height - self.height; width: 100%; height: Math.max(0.08, v) * parent.height; background: v > 0.75 ? Theme.bad : v > 0.4 ? Theme.warn : Theme.good; }
+                                }
+                            }
+                        }
+                    }
+                    if state == "connected": HorizontalLayout { spacing: 12px;
+                        Txt { text: "Quality"; font-weight: 600; vertical-alignment: center; }
+                        Choice { options: ["Automatic", "Best", "Good", "Calm", "Smaller", "Small", "Lowest"]; index: root.tier; picked(i) => { root.pick-tier(i); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if state == "connected": HorizontalLayout { spacing: 8px; alignment: start;
+                        Btn { icon: Icons.full; text: "Full screen"; on: root.fullscreen; clicked => { root.control("fullscreen"); } }
+                        Btn { icon: Icons.screens; text: "Next screen"; clicked => { root.control("monitor"); } }
+                        Btn { icon: Icons.clip; text: root.clip-on ? "Clipboard on" : "Clipboard off"; on: root.clip-on; clicked => { root.control("clipboard"); } }
+                        Btn { icon: Icons.mouse; text: "Capture mouse"; on: root.mouse; clicked => { root.control("mouse"); } }
+                        Btn { icon: Icons.chart; text: "Numbers"; on: root.overlay; clicked => { root.control("overlay"); } }
+                        Btn { icon: Icons.refresh; text: "Refresh"; clicked => { root.control("refresh"); } }
+                    }
+                    if root.drops != "" && (state == "connected" || state == "reconnecting"): Soft { text: root.drops; font-size: 14px; }
+                    if state != "idle": Rectangle { vertical-stretch: 1; }
+                }
+            }
+
+            if root.page == 1: VerticalLayout {
+                padding: 36px; spacing: 8px;
+                HorizontalLayout {
+                    VerticalLayout { horizontal-stretch: 1; spacing: 6px;
+                        Title { text: "Desktops"; }
+                        Soft { text: "Desktops this laptop is paired with."; font-size: 16px; }
+                    }
+                    VerticalLayout { alignment: center; Btn { big: true; look: Look.primary; icon: Icons.plus; text: "Add a desktop"; clicked => { root.add(); } } }
+                }
+                Rectangle { height: 10px; }
+                if root.desktops.length == 0: VerticalLayout { padding-top: 40px; spacing: 14px; alignment: start;
+                    HorizontalLayout { alignment: center; Icon { source: Icons.desktop; size: 72px; tint: Theme.line; } }
+                    Soft { text: "None yet. Choose Add a desktop while the desktop is waiting to be paired."; horizontal-alignment: center; font-size: 16px; }
+                }
+                ScrollView { vertical-stretch: 1; VerticalLayout { alignment: start;
+                    for d in root.desktops: Setting {
+                        title: d.name; detail: d.address == "" ? d.when : d.address + ". " + d.when;
+                        Btn { icon: Icons.trash; text: "Remove"; clicked => { root.forget(d.id); } }
+                    }
+                } }
+            }
+
+            if root.page == 2: VerticalLayout {
+                padding: 36px; spacing: 10px;
+                Title { text: "Shortcuts"; }
+                Soft { text: "In the picture window, hold these three and press one more key."; font-size: 16px; }
+                HorizontalLayout { alignment: start; spacing: 8px; padding-top: 6px; padding-bottom: 12px;
+                    for k in ["Ctrl", "Alt", "Shift"]: Rectangle { width: 76px; height: 44px; border-radius: 8px; background: Theme.act; Txt { text: k; color: Theme.on-act; font-weight: 700; } }
+                }
+                HorizontalLayout { spacing: 40px;
+                    VerticalLayout { alignment: start; horizontal-stretch: 1;
+                        KeyRow { key: "Q"; what: "Leave at once"; }
+                        KeyRow { key: "F"; what: "Full screen on or off"; }
+                        KeyRow { key: "H"; what: "Show or hide the numbers"; }
+                        KeyRow { key: "M"; what: "Capture the mouse, for games and 3D programs"; }
+                        KeyRow { key: "N"; what: "Next screen of the desktop"; }
+                    }
+                    VerticalLayout { alignment: start; horizontal-stretch: 1;
+                        KeyRow { key: "C"; what: "Share the clipboard or stop"; }
+                        KeyRow { key: "G"; what: "Alt+Tab and the Windows key: desktop or laptop"; }
+                        KeyRow { key: "0"; what: "Quality is automatic; 1 to 6 fixes it"; }
+                        KeyRow { key: "K"; what: "Draw the whole picture again"; }
+                        KeyRow { key: "R"; what: "Reconnect"; }
+                    }
+                }
+            }
+
+            if root.page == 3: VerticalLayout {
+                padding: 36px; spacing: 8px;
+                Title { text: "Settings"; }
+                ScrollView { vertical-stretch: 1; VerticalLayout { alignment: start; padding-right: 12px;
+                    Setting { title: "Open in full screen"; detail: "Ctrl+Alt+Shift+F leaves it."; Switch { label: "Open in full screen"; on: root.start-fullscreen; toggled => { root.start-fullscreen = !root.start-fullscreen; root.settings-changed(); } } }
+                    Setting { title: "Show the numbers in the picture"; detail: "Delay, frame rate, link and more, in the corner of the picture."; Switch { label: "Show the numbers in the picture"; on: root.start-overlay; toggled => { root.start-overlay = !root.start-overlay; root.settings-changed(); } } }
+                    Setting { title: "Share the clipboard from the start"; detail: "The desktop has to allow it too."; Switch { label: "Share the clipboard from the start"; on: root.start-clipboard; toggled => { root.start-clipboard = !root.start-clipboard; root.settings-changed(); } } }
+                    Setting { title: "Keep a log"; detail: "Writes one line a second, for finding out why a connection was bad."; HorizontalLayout { spacing: 12px; if root.keep-log: Btn { text: "Open folder"; clicked => { root.open-logs(); } } VerticalLayout { alignment: center; Switch { label: "Keep a log"; on: root.keep-log; toggled => { root.keep-log = !root.keep-log; root.settings-changed(); } } } } }
+                    Setting { title: "Appearance"; Choice { options: ["Follow system", "Light", "Dark"]; index: Theme.choice; picked(i) => { Theme.choice = i; root.theme-changed(); } } }
+                    Setting { title: "Keep pictures still"; detail: "Stops the moving wire in the house picture."; Switch { label: "Keep pictures still"; on: Theme.calm; toggled => { Theme.calm = !Theme.calm; root.theme-changed(); } } }
+                } }
+            }
+        }
+    }
+
+    if root.adding != "none": Sheet {
+        if root.adding == "search" || root.adding == "busy": VerticalLayout { spacing: 18px;
+            Title { text: "Add a desktop"; }
+            Soft { text: "On the desktop, open Homewire and choose Pair a laptop. It then appears here."; font-size: 16px; }
+            if root.nearby.length == 0: Note { icon: Icons.search; tint: Theme.act; text: "Searching your network."; }
+            for n in root.nearby: Setting { title: n.name; detail: n.address; Btn { look: Look.primary; text: root.adding == "busy" ? "Asking" : "Pair"; enabled: root.adding == "search"; clicked => { root.add-pick(n.address); } } }
+            HorizontalLayout { spacing: 10px;
+                VerticalLayout { alignment: center; Txt { text: "Or type its address"; } }
+                addr := LineEdit { placeholder-text: "192.168.1.20"; horizontal-stretch: 1; height: 40px; accepted(t) => { if (t != "") { root.add-pick(t); } } }
+                Btn { text: "Pair"; enabled: addr.text != "" && root.adding == "search"; clicked => { root.add-pick(addr.text); } }
+            }
+            HorizontalLayout { alignment: end; Btn { text: "Cancel"; clicked => { root.add-cancel(); } } }
+        }
+        if root.adding == "show" || root.adding == "answered": VerticalLayout { spacing: 20px;
+            Title { text: "Does the desktop show this number?"; }
+            Digits { parts: root.digits; }
+            Soft { text: "The desktop calls itself " + root.pair-name + ". If the numbers differ, choose Different: somebody else may be answering."; }
+            if root.adding == "answered": Note { icon: Icons.desktop; tint: Theme.act; text: "Now confirm on the desktop."; }
+            if root.adding == "show": HorizontalLayout { spacing: 10px; alignment: end;
+                Btn { big: true; text: "Different"; clicked => { root.add-answer(false); } }
+                Btn { big: true; look: Look.primary; icon: Icons.check; text: "They match"; clicked => { root.add-answer(true); } }
+            }
+        }
+        if root.adding == "done": VerticalLayout { spacing: 20px;
+            HorizontalLayout { spacing: 16px; VerticalLayout { alignment: center; Icon { source: Icons.check; size: 44px; tint: Theme.good; } }
+                Title { text: root.pair-name + " is paired"; vertical-alignment: center; } }
+            HorizontalLayout { alignment: end; Btn { big: true; look: Look.primary; text: "Done"; clicked => { root.add-cancel(); } } }
+        }
+        if root.adding == "error": VerticalLayout { spacing: 20px;
+            Title { text: "Pairing stopped"; }
+            Soft { text: root.pair-error; font-size: 16px; }
+            HorizontalLayout { alignment: end; spacing: 10px; Btn { big: true; text: "Close"; clicked => { root.add-cancel(); } } Btn { big: true; look: Look.primary; text: "Try again"; clicked => { root.add(); } } }
+        }
+    }
+}
