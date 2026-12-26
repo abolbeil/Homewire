@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::net::Link;
 use crate::telemetry::HostTelemetry;
 
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 pub const MAX_CONTROL: usize = 2 << 20;
 pub const MAX_CLIPBOARD: usize = 1 << 20;
 pub const MAX_FRAME: usize = 16 << 20;
@@ -69,6 +69,8 @@ pub struct Welcome {
     pub host_addrs: Vec<std::net::SocketAddr>,
     pub clipboard_allowed: bool,
     pub input_allowed: bool,
+    /// Hardware addresses that can wake this desktop, cable first.
+    pub macs: Vec<crate::net::Mac>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]

@@ -186,6 +186,7 @@ pub async fn run(
         };
 
         token = Some(session.welcome.token);
+        s.macs.lock().clone_from(&session.welcome.macs);
         if cfg.learn_addrs {
             merge_addrs(&mut known, &cfg.hosts, &session.welcome.host_addrs, session.conn.remote_address());
         }

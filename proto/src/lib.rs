@@ -11,6 +11,7 @@ mod plain_udp;
 pub mod proc;
 pub mod telemetry;
 pub mod transport;
+pub mod wake;
 pub mod wire;
 
 use std::sync::OnceLock;

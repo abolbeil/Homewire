@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{bail, Context, Result};
 use homewire_proto::cc::LanCc;
@@ -259,12 +259,24 @@ async fn listen(s: Arc<Shared>, quic: quinn::ServerConfig, mut stop: watch::Rece
     let mut tick = interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut complained = false;
+    let mut awake = SystemTime::now();
     loop {
         tokio::select! {
             _ = tick.tick() => {}
             _ = stop.wait_for(|v| *v) => break,
         }
         while tasks.try_join_next().is_some() {}
+        // A jump of the clock means the computer slept. Windows may keep the
+        // addresses and still leave the old sockets deaf.
+        let now = SystemTime::now();
+        if now.duration_since(awake).is_ok_and(|d| d > Duration::from_secs(15)) && !open.is_empty() {
+            s.events.push("listen", "back from sleep, opening the network again");
+            for (_, (e, _)) in open.drain() {
+                e.close(close::LINK_LOST.into(), b"");
+                let _ = timeout(Duration::from_millis(300), e.wait_idle()).await;
+            }
+        }
+        awake = now;
         let mut want: Vec<IpAddr> = lan_interfaces(s.cfg.allow_loopback).iter().map(|i| i.ip).collect();
         if !s.cfg.bind.is_empty() {
             want.retain(|i| s.cfg.bind.contains(i));
@@ -410,7 +422,7 @@ async fn serve(s: &Arc<Shared>, conn: &quinn::Connection) -> Result<()> {
         return reject(close::PROTOCOL);
     };
     if version != PROTOCOL_VERSION {
-        return reject(close::PROTOCOL);
+        return reject(close::VERSION);
     }
     if s.locked.load(Relaxed) {
         return reject(close::LOCKED);
@@ -507,6 +519,7 @@ async fn serve(s: &Arc<Shared>, conn: &quinn::Connection) -> Result<()> {
         host_addrs: s.addrs.borrow().clone(),
         clipboard_allowed: s.cfg.clipboard,
         input_allowed: s.cfg.input,
+        macs: homewire_proto::wake::own_macs(),
     }));
     wire::send(&mut tx, &welcome).await?;
 

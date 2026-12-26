@@ -68,9 +68,19 @@ impl Responder {
             let mut open: JoinSet<IpAddr> = JoinSet::new();
             let mut have: Vec<IpAddr> = Vec::new();
             let mut tick = interval(Duration::from_secs(3));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut awake = std::time::SystemTime::now();
             loop {
                 tokio::select! {
-                    _ = tick.tick() => {}
+                    _ = tick.tick() => {
+                        // After sleep, old sockets may be deaf.
+                        let now = std::time::SystemTime::now();
+                        if now.duration_since(awake).is_ok_and(|d| d > Duration::from_secs(20)) {
+                            open.shutdown().await;
+                            have.clear();
+                        }
+                        awake = now;
+                    }
                     Some(r) = open.join_next() => {
                         if let Ok(ip) = r {
                             have.retain(|h| *h != ip);

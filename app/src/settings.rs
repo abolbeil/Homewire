@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 
+use homewire_client::router::SwitchKey;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -35,7 +36,7 @@ impl Default for HostSettings {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClientSettings {
     pub appearance: Appearance,
@@ -43,7 +44,25 @@ pub struct ClientSettings {
     pub overlay: bool,
     pub clipboard: bool,
     pub log: bool,
+    /// Alt+Tab, the Windows key and similar go to the desktop.
+    pub shortcuts: bool,
+    pub switch: SwitchKey,
     pub desktops: Vec<SavedDesktop>,
+}
+
+impl Default for ClientSettings {
+    fn default() -> Self {
+        Self {
+            appearance: Appearance::default(),
+            fullscreen: false,
+            overlay: false,
+            clipboard: false,
+            log: false,
+            shortcuts: true,
+            switch: SwitchKey::default(),
+            desktops: Vec::new(),
+        }
+    }
 }
 
 /// Where a paired desktop was last reached. Trust itself lives in the allowlist.
@@ -53,6 +72,8 @@ pub struct SavedDesktop {
     pub fingerprint: String,
     pub address: String,
     pub used_unix_ms: u64,
+    /// Addresses of the network cards that wake it.
+    pub macs: Vec<String>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(dir: &Path) -> T {
@@ -82,6 +103,10 @@ mod tests {
         assert!(!l.control && l.resolution == 1);
         fs::write(d.join("app.json"), "{oops").unwrap();
         assert_eq!(load::<HostSettings>(&d), HostSettings::default());
+        // Files from before a setting existed get its default, not "off".
+        fs::write(d.join("app.json"), "{\"overlay\":true}").unwrap();
+        let l = load::<ClientSettings>(&d);
+        assert!(l.overlay && l.shortcuts);
         fs::remove_dir_all(d).unwrap();
     }
 }

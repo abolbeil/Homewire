@@ -35,7 +35,13 @@ pub struct Link {
 pub struct Interface {
     pub link: Link,
     pub ip: IpAddr,
+    /// Hardware address, where there is one.
+    pub mac: Option<Mac>,
+    /// Where a message to everyone on this network goes.
+    pub broadcast: Option<Ipv4Addr>,
 }
+
+pub type Mac = [u8; 6];
 
 /// True for addresses that cannot be reached from the internet.
 pub fn is_lan(ip: IpAddr) -> bool {
@@ -101,6 +107,13 @@ fn enumerate() -> Vec<Interface> {
         .filter(|i| oper_up(&i.name))
         .map(|i| Interface {
             ip: i.ip(),
+            mac: std::fs::read_to_string(format!("/sys/class/net/{}/address", i.name))
+                .ok()
+                .and_then(|m| crate::wake::parse_mac(m.trim())),
+            broadcast: match &i.addr {
+                if_addrs::IfAddr::V4(a) => a.broadcast,
+                if_addrs::IfAddr::V6(_) => None,
+            },
             link: Link {
                 kind: unix_kind(&i.name, i.is_loopback()),
                 name: i.name,
@@ -175,6 +188,10 @@ fn enumerate() -> Vec<Interface> {
                         _ => LinkKind::Other,
                     },
                 };
+                let mac = (a.PhysicalAddressLength == 6)
+                    .then(|| <Mac>::try_from(&a.PhysicalAddress[..6]).ok())
+                    .flatten()
+                    .filter(|m| *m != [0; 6]);
                 let mut u = a.FirstUnicastAddress.cast_const();
                 while let Some(ua) = u.as_ref() {
                     u = ua.Next.cast_const();
@@ -187,6 +204,8 @@ fn enumerate() -> Vec<Interface> {
                     out.push(Interface {
                         ip: IpAddr::V4(ip),
                         link: link.clone(),
+                        mac,
+                        broadcast: broadcast(ip, ua.OnLinkPrefixLength),
                     });
                 }
             }
@@ -194,6 +213,12 @@ fn enumerate() -> Vec<Interface> {
         return out;
     }
     Vec::new()
+}
+
+/// The last address of the network that `ip` belongs to.
+pub fn broadcast(ip: Ipv4Addr, prefix: u8) -> Option<Ipv4Addr> {
+    let host = u32::MAX.checked_shr(prefix.into())?;
+    (prefix > 0 && prefix < 31).then(|| Ipv4Addr::from(u32::from(ip) | host))
 }
 
 #[cfg(test)]
@@ -208,6 +233,15 @@ mod tests {
         for a in ["8.8.8.8", "172.32.0.1", "100.64.0.1", "2001:db8::1", "0.0.0.0", "::ffff:8.8.8.8"] {
             assert!(!is_lan(a.parse().unwrap()), "{a}");
         }
+    }
+
+    #[test]
+    fn broadcast_addresses() {
+        let ip = "192.168.1.20".parse().unwrap();
+        assert_eq!(broadcast(ip, 24), Some("192.168.1.255".parse().unwrap()));
+        assert_eq!(broadcast(ip, 22), Some("192.168.3.255".parse().unwrap()));
+        assert_eq!(broadcast(ip, 32), None);
+        assert_eq!(broadcast(ip, 0), None);
     }
 
     #[test]

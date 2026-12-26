@@ -83,6 +83,8 @@ pub trait Platform: Send + Sync + 'static {
     fn hidden(&self) -> bool {
         false
     }
+    /// Called on the video thread when a laptop starts or stops watching.
+    fn keep_awake(&self, _on: bool) {}
     fn monitor_count(&self) -> usize;
     fn injector(&self) -> Box<dyn Injector>;
     fn cursor(&self) -> Box<dyn CursorSource>;

@@ -209,6 +209,7 @@ fn run(s: &Shared, platform: &dyn Platform, events: &Events) {
     let mut open_failures = 0u32;
     // Kept across failures so a keyframe request is not lost.
     let mut want_key = true;
+    let mut awake = false;
 
     loop {
         // Wait for someone to send to.
@@ -219,7 +220,15 @@ fn run(s: &Shared, platform: &dyn Platform, events: &Events) {
                     return;
                 }
                 if c.sink.is_some() {
+                    if !awake {
+                        awake = true;
+                        platform.keep_awake(true);
+                    }
                     break;
+                }
+                if awake {
+                    awake = false;
+                    platform.keep_awake(false);
                 }
                 if open.is_some() && c.idle_since.elapsed() > RELEASE_AFTER {
                     open = None; // give the GPU back while nobody watches

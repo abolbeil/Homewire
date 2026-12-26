@@ -305,12 +305,19 @@ fn connect(ui: &HostWindow, app: &Arc<App>) {
             let arg = match action.as_deref() {
                 Some("Allow") => "--setup-firewall",
                 Some("Make private") => "--trust-networks",
+                Some("Set up") => "--setup-wake",
                 _ => return,
             };
+            if let Some(ui) = w.upgrade() {
+                ui.set_check_note("".into());
+            }
             let (w, a) = (w.clone(), a.clone());
             std::thread::spawn(move || {
-                let _ = system::run_elevated(arg);
-                quick_checks(&a, w);
+                let done = system::run_elevated(arg);
+                quick_checks(&a, w.clone());
+                if let Err(e) = done {
+                    let _ = w.upgrade_in_event_loop(move |ui| ui.set_check_note(format!("That did not work: {e:#}.").into()));
+                }
             });
         });
     }
@@ -466,6 +473,20 @@ fn network_checks() -> Vec<Check> {
             v.push(check("Firewall lets your laptop in", "Only this program, only from your own network.", 1, ""));
         } else {
             v.push(check("Firewall blocks your laptop", "Windows has to let Homewire answer computers on your own network. Nothing is opened to the internet.", 2, "Allow"));
+        }
+        if let Some(w) = system::wake_status() {
+            v.push(if !w.cable {
+                check("Waking needs a network cable", "Your laptop can switch this desktop on over the network, as long as the desktop is on a cable.", 0, "")
+            } else if w.card && !w.fast_startup {
+                check("Your laptop can wake this desktop", "Windows is set up. If the desktop does not react, look for Wake-on-LAN in its BIOS and switch it on there.", 1, "")
+            } else {
+                check(
+                    "Your laptop cannot wake this desktop yet",
+                    "Set up switches on Wake-on-LAN in the network card and switches off Fast Startup, which would block it after shutting down. The network may drop for a few seconds.",
+                    0,
+                    "Set up",
+                )
+            });
         }
         let public: Vec<String> = system::networks().into_iter().filter(|n| n.public).map(|n| n.name).collect();
         if !public.is_empty() {

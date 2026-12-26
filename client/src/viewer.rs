@@ -11,12 +11,14 @@ use std::time::Duration;
 
 use anyhow::Result;
 use homewire_proto::identity::{Fingerprint, Identity};
+use homewire_proto::net::Mac;
 use homewire_proto::telemetry::{clock, Event, Events, Logger, Sample};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::decode::DecodeThread;
 use crate::link::{self, LinkConfig};
+use crate::router::SwitchKey;
 use crate::shared::{Command, Shared, ViewCommand, ViewState, Wake};
 use crate::view::{self, ViewOptions};
 
@@ -33,6 +35,9 @@ pub enum Control {
     ToggleOverlay,
     ToggleMouse,
     ToggleSystemKeys,
+    SwitchControl,
+    SetSwitchKey(SwitchKey),
+    TaskManager,
     Quit,
 }
 
@@ -43,6 +48,7 @@ pub struct Report {
     pub view: ViewState,
     pub clipboard: bool,
     pub tier_lock: Option<u8>,
+    pub macs: Vec<Mac>,
     /// Since the previous report.
     pub events: Vec<Event>,
 }
@@ -55,6 +61,9 @@ pub struct Viewer {
     pub fullscreen: bool,
     pub overlay: bool,
     pub clipboard: bool,
+    /// Windows shortcuts go to the desktop.
+    pub shortcuts: bool,
+    pub switch: SwitchKey,
     /// 0 to 5.
     pub tier: Option<u8>,
     pub log_dir: Option<PathBuf>,
@@ -79,6 +88,7 @@ pub fn run(v: Viewer) -> Result<()> {
     let (s, input) = Shared::new(events, log);
     s.clipboard_on.store(v.clipboard, Relaxed);
     s.set_lock_tier(v.tier);
+    s.router.lock().switch = v.switch;
     let decoder = Arc::new(DecodeThread::start(s.clone(), None));
     let (cmd, cmds) = tokio::sync::mpsc::unbounded_channel();
     let cfg = LinkConfig {
@@ -120,7 +130,7 @@ pub fn run(v: Viewer) -> Result<()> {
         }
         rt.block_on(net)??;
     } else {
-        let o = ViewOptions { fullscreen: v.fullscreen, hud: v.overlay, title: "Homewire".into() };
+        let o = ViewOptions { fullscreen: v.fullscreen, hud: v.overlay, title: "Homewire".into(), shortcuts: v.shortcuts };
         let shown = view::run(s.clone(), cmd.clone(), o);
         let _ = cmd.send(Command::Quit(false));
         let r = rt.block_on(async { tokio::time::timeout(Duration::from_secs(3), net).await });
@@ -159,6 +169,18 @@ fn listen(s: Arc<Shared>, cmd: tokio::sync::mpsc::UnboundedSender<Command>) {
                     s.wake(Wake::Do(ViewCommand::Mouse));
                     continue;
                 }
+                Control::SwitchControl => {
+                    s.wake(Wake::Do(ViewCommand::Switch));
+                    continue;
+                }
+                Control::SetSwitchKey(k) => {
+                    s.router.lock().switch = k;
+                    continue;
+                }
+                Control::TaskManager => {
+                    s.wake(Wake::Do(ViewCommand::TaskManager));
+                    continue;
+                }
                 Control::ToggleSystemKeys => {
                     s.wake(Wake::Do(ViewCommand::SystemKeys));
                     continue;
@@ -182,6 +204,7 @@ async fn report(s: Arc<Shared>) {
             view: *s.view.lock(),
             clipboard: s.clipboard_on.load(Relaxed),
             tier_lock: s.get_lock_tier(),
+            macs: s.macs.lock().clone(),
             events: s.events.last((total - seen) as usize),
         };
         seen = total;

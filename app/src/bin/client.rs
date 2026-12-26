@@ -12,10 +12,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use homewire_app::settings::{load, save, Appearance, ClientSettings, SavedDesktop};
 use homewire_app::{characters, computer_name, delay_words, folder, loopback, model, quality_words, system, when_words, ClientWindow, Desktop, Nearby, Theme};
+use homewire_client::router::SwitchKey;
 use homewire_client::viewer::{self, Control, Report, Viewer};
 use homewire_proto::discover::search;
 use homewire_proto::identity::{Fingerprint, Identity, TrustStore};
+use homewire_proto::net::Mac;
 use homewire_proto::telemetry::unix_ms;
+use homewire_proto::wake::{self, format_mac, parse_mac};
 use homewire_proto::{DEFAULT_FIND_PORT, DEFAULT_PAIR_PORT, DEFAULT_PORT};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -23,6 +26,9 @@ use slint::{ComponentHandle, Timer, TimerMode, Weak};
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+
+/// In the order of the choice on the settings page.
+const SWITCHES: [SwitchKey; 3] = [SwitchKey::Chord, SwitchKey::RightCtrl, SwitchKey::ScrollLock];
 
 /// What the viewer process is told on its command line.
 #[derive(Serialize, Deserialize)]
@@ -32,6 +38,8 @@ struct Order {
     fullscreen: bool,
     overlay: bool,
     clipboard: bool,
+    shortcuts: bool,
+    switch: SwitchKey,
     log_dir: Option<PathBuf>,
 }
 
@@ -55,6 +63,7 @@ struct App {
     trust: TrustStore,
     settings: Mutex<ClientSettings>,
     running: Mutex<Option<Running>>,
+    /// Searching, pairing or waking; only one at a time.
     adding: Mutex<Option<JoinHandle<()>>>,
     answer: Mutex<Option<oneshot::Sender<bool>>>,
 }
@@ -83,6 +92,8 @@ fn view(order: Option<&String>) -> Result<()> {
         fullscreen: o.fullscreen,
         overlay: o.overlay,
         clipboard: o.clipboard,
+        shortcuts: o.shortcuts,
+        switch: o.switch,
         tier: None,
         log_dir: o.log_dir,
         headless: false,
@@ -115,6 +126,8 @@ fn run() -> Result<()> {
         ui.set_start_overlay(s.overlay);
         ui.set_start_clipboard(s.clipboard);
         ui.set_keep_log(s.log);
+        ui.set_syskeys(s.shortcuts);
+        ui.set_switch_key(SWITCHES.iter().position(|k| *k == s.switch).unwrap_or(0) as i32);
     }
     connect(&ui, &app);
     list(&ui, &app);
@@ -142,13 +155,13 @@ fn list(ui: &ClientWindow, app: &App) {
         .map(|(f, n)| {
             let id = f.to_string();
             let d = s.desktops.iter().find(|d| d.fingerprint == id).cloned().unwrap_or_default();
-            Desktop { name: n.into(), id: id.into(), address: d.address.into(), when: when_words(d.used_unix_ms).into() }
+            Desktop { name: n.into(), id: id.into(), address: d.address.into(), when: when_words(d.used_unix_ms).into(), wakes: !d.macs.is_empty() }
         })
         .collect();
     ui.set_desktops(model(v));
 }
 
-fn remember(app: &App, f: &Fingerprint, address: &str, used: bool) {
+fn remember(app: &App, f: &Fingerprint, address: &str, macs: Option<&[Mac]>) {
     let mut s = app.settings.lock();
     let id = f.to_string();
     let i = s.desktops.iter().position(|d| d.fingerprint == id).unwrap_or_else(|| {
@@ -157,8 +170,9 @@ fn remember(app: &App, f: &Fingerprint, address: &str, used: bool) {
     });
     let d = &mut s.desktops[i];
     d.address = address.into();
-    if used {
+    if let Some(m) = macs {
         d.used_unix_ms = unix_ms();
+        d.macs = m.iter().map(format_mac).collect();
     }
     save(&app.dir, &*s);
 }
@@ -186,7 +200,7 @@ fn open(ui: &ClientWindow, app: &Arc<App>, id: &str) {
             }
         }
         let r = if hosts.is_empty() {
-            Err(anyhow::anyhow!("{name} did not answer. Is it on, and does Homewire there say it is ready?"))
+            Err(anyhow::anyhow!("{name} did not answer. If it sleeps, choose Wake. If it runs, Homewire there must be open and say it is ready."))
         } else {
             launch(&a, pin, &name, hosts)
         };
@@ -199,6 +213,43 @@ fn open(ui: &ClientWindow, app: &Arc<App>, id: &str) {
     });
 }
 
+/// Sends the wake-up signal until the desktop answers, then connects.
+fn wake_up(ui: &ClientWindow, app: &Arc<App>, id: &str) {
+    if app.running.lock().is_some() {
+        return;
+    }
+    let Some((pin, name)) = app.trust.list().into_iter().find(|(f, _)| f.to_string() == id) else { return };
+    let saved = app.settings.lock().desktops.iter().find(|d| d.fingerprint == id).cloned().unwrap_or_default();
+    let macs: Vec<Mac> = saved.macs.iter().filter_map(|m| parse_mac(m)).collect();
+    let ip = saved.address.parse::<IpAddr>().ok();
+    ui.set_message("".into());
+    ui.set_current(name.as_str().into());
+    ui.set_state("waking".into());
+    let (a, w, id) = (app.clone(), ui.as_weak(), id.to_string());
+    let task = app.rt.spawn(async move {
+        let start = Instant::now();
+        let mut sent = 0;
+        while start.elapsed() < Duration::from_secs(120) {
+            sent += wake::send(&macs, ip, loopback());
+            let found = search(DEFAULT_FIND_PORT, &[pin], loopback(), Duration::from_millis(1500)).await;
+            if found.iter().any(|f| f.known.is_some() && f.port != 0) {
+                let _ = w.upgrade_in_event_loop(move |ui| open(&ui, &a, &id));
+                return;
+            }
+        }
+        let text = if sent == 0 {
+            "This laptop is not on a network, so it could not send the wake-up signal.".to_string()
+        } else {
+            format!("{name} did not answer within two minutes. After a full start, somebody has to sign in there first. If it stayed off, open Check on the desktop once it runs, and set up waking.")
+        };
+        let _ = w.upgrade_in_event_loop(move |ui| {
+            ui.set_message(text.into());
+            ui.set_state("idle".into());
+        });
+    });
+    swap(app, task);
+}
+
 fn launch(app: &App, pin: Fingerprint, name: &str, hosts: Vec<SocketAddr>) -> Result<()> {
     let s = app.settings.lock().clone();
     let order = Order {
@@ -207,6 +258,8 @@ fn launch(app: &App, pin: Fingerprint, name: &str, hosts: Vec<SocketAddr>) -> Re
         fullscreen: s.fullscreen,
         overlay: s.overlay,
         clipboard: s.clipboard,
+        shortcuts: s.shortcuts,
+        switch: s.switch,
         log_dir: s.log.then(|| app.dir.join("logs")),
     };
     let mut g = app.running.lock();
@@ -294,6 +347,8 @@ fn advice(reason: &str) -> (bool, &'static str) {
         (true, "It does not know this laptop, or removed it. Pair again under Desktops.")
     } else if has("kill switch") {
         (true, "Somebody blocked all connections there. Homewire connects as soon as they are allowed again.")
+    } else if has("different version") {
+        (true, "Homewire there has another version. Use the programs from the same download on both computers.")
     } else if has("busy") {
         (true, "Another laptop is connected, or this one was disconnected there.")
     } else if has("does not answer") || has("timed out") || has("no route") || has("network changed") {
@@ -362,6 +417,7 @@ fn update(ui: &ClientWindow, app: &Arc<App>) {
     ui.set_overlay(rep.view.overlay);
     ui.set_mouse(rep.view.mouse_captured);
     ui.set_clip_on(rep.clipboard);
+    ui.set_laptop_control(rep.view.laptop_control);
     if r.sampled.elapsed() >= Duration::from_secs(1) {
         r.sampled = Instant::now();
         r.history.push(if up { (x.rtt_ms / 80.0).clamp(0.0, 1.0) } else { 1.0 });
@@ -376,7 +432,7 @@ fn update(ui: &ClientWindow, app: &Arc<App>) {
     if up && !r.saved {
         r.saved = true;
         let ip = x.host_addr.parse::<SocketAddr>().map(|a| a.ip().to_string()).unwrap_or_default();
-        remember(app, &r.fingerprint, &ip, true);
+        remember(app, &r.fingerprint, &ip, Some(&rep.macs));
     }
 }
 
@@ -391,7 +447,18 @@ fn connect(ui: &ClientWindow, app: &Arc<App>) {
     }
     {
         let (w, a) = (ui.as_weak(), app.clone());
+        ui.on_wake(move |id| {
+            if let Some(ui) = w.upgrade() {
+                wake_up(&ui, &a, &id);
+            }
+        });
+    }
+    {
+        let (w, a) = (ui.as_weak(), app.clone());
         ui.on_disconnect(move || {
+            if let Some(t) = a.adding.lock().take() {
+                t.abort(); // a wake-up that is being cancelled
+            }
             let (w, a) = (w.clone(), a.clone());
             // Off the window's thread, so it does not freeze meanwhile.
             std::thread::spawn(move || {
@@ -412,6 +479,8 @@ fn connect(ui: &ClientWindow, app: &Arc<App>) {
                 "clipboard" => Control::ToggleClipboard,
                 "mouse" => Control::ToggleMouse,
                 "overlay" => Control::ToggleOverlay,
+                "switch" => Control::SwitchControl,
+                "taskmanager" => Control::TaskManager,
                 _ => Control::Refresh,
             });
         });
@@ -443,7 +512,19 @@ fn connect(ui: &ClientWindow, app: &Arc<App>) {
             s.overlay = ui.get_start_overlay();
             s.clipboard = ui.get_start_clipboard();
             s.log = ui.get_keep_log();
+            let switch = SWITCHES[(ui.get_switch_key().max(0) as usize).min(2)];
+            let (keys, key) = (s.shortcuts != ui.get_syskeys(), s.switch != switch);
+            s.shortcuts = ui.get_syskeys();
+            s.switch = switch;
             save(&a.dir, &*s);
+            drop(s);
+            // These two also take effect in an open picture.
+            if keys {
+                tell(&a, Control::ToggleSystemKeys);
+            }
+            if key {
+                tell(&a, Control::SetSwitchKey(switch));
+            }
         });
     }
     {
@@ -563,7 +644,7 @@ fn pair(app: &Arc<App>, w: Weak<ClientWindow>, address: String) {
         let at = SocketAddr::new(ip, DEFAULT_PAIR_PORT);
         match homewire_client::pair::compare(&a.id, &a.trust, at, &computer_name(), show, rx).await {
             Ok(Some((name, f))) => {
-                remember(&a, &f, &ip.to_string(), false);
+                remember(&a, &f, &ip.to_string(), None);
                 let _ = w.upgrade_in_event_loop(move |ui| {
                     ui.set_pair_name(name.into());
                     ui.set_adding("done".into());

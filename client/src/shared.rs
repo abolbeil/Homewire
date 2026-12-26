@@ -3,12 +3,15 @@
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 
+use homewire_proto::net::Mac;
 use homewire_proto::telemetry::{Events, HostTelemetry, Logger, Sample};
 use homewire_proto::wire::{
     Button, CursorShape, DesktopStatus, InputEvent, InputMsg, Pointer, Scan,
 };
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, Notify};
+
+use crate::router::{Action, Router, SwitchKey};
 
 #[derive(Debug)]
 pub enum Command {
@@ -30,6 +33,8 @@ pub enum Wake {
     Hud,
     Quit,
     Do(ViewCommand),
+    /// A viewer shortcut noticed by the keyboard hook.
+    Key(Action),
 }
 
 /// Changes that concern the window, not the connection.
@@ -39,6 +44,9 @@ pub enum ViewCommand {
     Overlay,
     Mouse,
     SystemKeys,
+    /// Give keyboard and mouse to the other computer.
+    Switch,
+    TaskManager,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -47,6 +55,8 @@ pub struct ViewState {
     pub overlay: bool,
     pub mouse_captured: bool,
     pub system_keys: bool,
+    /// Keyboard and mouse stay on the laptop.
+    pub laptop_control: bool,
 }
 
 pub struct Picture {
@@ -59,6 +69,8 @@ pub struct Picture {
 #[derive(Default)]
 struct InputState {
     connected: bool,
+    /// The laptop keeps keyboard and mouse.
+    paused: bool,
     seq: u64,
     pointer: Option<Pointer>,
     rel: (i64, i64),
@@ -78,7 +90,7 @@ pub struct InputQueue {
 impl InputQueue {
     fn with_pointer(&self, f: impl FnOnce(&mut InputState)) {
         let mut s = self.st.lock();
-        if !s.connected {
+        if !s.connected || s.paused {
             return;
         }
         f(&mut s);
@@ -101,7 +113,7 @@ impl InputQueue {
     }
     fn event(&self, event: InputEvent) {
         let mut s = self.st.lock();
-        if !s.connected {
+        if !s.connected || s.paused {
             return;
         }
         s.seq += 1;
@@ -124,10 +136,20 @@ impl InputQueue {
         self.event(InputEvent::ReleaseAll);
     }
 
+    /// While paused nothing is sent. Whatever is held is let go of first.
+    pub fn set_paused(&self, on: bool) {
+        if on {
+            self.release_all();
+        }
+        self.st.lock().paused = on;
+    }
+
     /// Input made while disconnected is discarded, not replayed later.
     pub fn set_connected(&self, on: bool) {
-        *self.st.lock() = InputState {
+        let mut s = self.st.lock();
+        *s = InputState {
             connected: on,
+            paused: s.paused,
             ..Default::default()
         };
     }
@@ -195,6 +217,9 @@ pub struct Shared {
     /// Tier chosen by the user, or -1; survives reconnects.
     lock_tier: AtomicI32,
     pub view: Mutex<ViewState>,
+    pub router: Mutex<Router>,
+    /// What wakes the desktop, as it told us.
+    pub macs: Mutex<Vec<Mac>>,
     wake: Mutex<Option<WakeFn>>,
 }
 
@@ -233,6 +258,8 @@ impl Shared {
             connected: AtomicBool::new(false),
             lock_tier: AtomicI32::new(-1),
             view: Mutex::default(),
+            macs: Mutex::default(),
+            router: Mutex::new(Router::new(SwitchKey::default())),
             wake: Mutex::new(None),
         };
         (Arc::new(s), rx)
@@ -287,6 +314,15 @@ mod tests {
         let m = rx.try_recv().unwrap();
         assert!(m.seq > a);
         assert_eq!(m.pointer, Some(p));
+        while rx.try_recv().is_ok() {}
+        s.input.set_paused(true);
+        assert_eq!(rx.try_recv().unwrap().event, InputEvent::ReleaseAll);
+        s.input.button(Button::Left, false);
+        s.input.move_rel(5, 5);
+        s.input.set_connected(true);
+        s.input.button(Button::Left, true);
+        assert!(rx.try_recv().is_err(), "paused survives a reconnect");
+        s.input.set_paused(false);
         s.input.set_connected(true);
         s.input.move_rel(1, 0);
         assert_eq!(s.input.take_pointer(false).unwrap().1, Pointer::Rel { x: 1, y: 0 });

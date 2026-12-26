@@ -65,6 +65,9 @@ struct Connect {
     /// Share the clipboard (the host must allow it too)
     #[arg(long)]
     clipboard: bool,
+    /// Alt+Tab, the Windows key and similar stay on this laptop
+    #[arg(long)]
+    keep_shortcuts: bool,
     /// Fix the quality tier, 1 (best) to 6
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=6))]
     tier: Option<u8>,
@@ -152,6 +155,8 @@ fn connect(dir: &std::path::Path, trust: &TrustStore, c: Connect) -> Result<()> 
         fullscreen: c.fullscreen,
         overlay: !c.no_hud,
         clipboard: c.clipboard,
+        shortcuts: !c.keep_shortcuts,
+        switch: Default::default(),
         tier: c.tier.map(|t| t - 1),
         log_dir: c.log_dir,
         headless: c.headless,

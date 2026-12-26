@@ -39,6 +39,8 @@ pub mod close {
     pub const SHUTDOWN: u32 = 8;
     /// Somebody at the desktop ended this session; do not come back unasked.
     pub const ENDED: u32 = 9;
+    /// The two programs are of different versions.
+    pub const VERSION: u32 = 10;
 
     pub fn name(code: u64) -> &'static str {
         match code as u32 {
@@ -52,6 +54,7 @@ pub mod close {
             LOCKED => "host is locked by its kill switch",
             SHUTDOWN => "host is shutting down",
             ENDED => "ended at the desktop",
+            VERSION => "the other computer runs a different version",
             _ => "unknown reason",
         }
     }

@@ -1,31 +1,32 @@
-//! Windows only: forwards the key combinations Windows would otherwise act on
-//! itself (Win, Alt+Tab, Alt+Esc, Ctrl+Esc, Alt+F4, Print Screen) while the
-//! viewer has the focus. Ctrl+Alt+Del cannot be taken by any program.
+//! Windows only: while the viewer has the focus and controls the desktop,
+//! takes every key before the laptop's Windows can act on it: Win, Alt+Tab,
+//! Alt+F4, Ctrl+Shift+Esc and all others. Ctrl+Alt+Del is handled by Windows
+//! itself and cannot be taken by any program.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use homewire_proto::wire::Scan;
 use parking_lot::Mutex;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_F4, VK_LWIN, VK_MENU, VK_RWIN, VK_SNAPSHOT, VK_TAB,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC_EX};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
-    UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, MSG,
-    WH_KEYBOARD_LL, WM_QUIT,
+    UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_UP, MSG, WH_KEYBOARD_LL,
+    WM_QUIT,
 };
 
-use crate::shared::Shared;
+use crate::shared::{Shared, Wake};
 
-/// True while the viewer window is focused and key capture is on.
+/// True while the viewer window is focused and shortcuts go to the desktop.
 pub static ACTIVE: AtomicBool = AtomicBool::new(false);
-static TARGET: Mutex<Option<(Arc<Shared>, HashSet<u32>)>> = Mutex::new(None);
+/// The state and the keys whose press was taken.
+static TARGET: Mutex<Option<(Arc<Shared>, HashSet<Scan>)>> = Mutex::new(None);
 
 pub struct SystemKeys {
     thread: Arc<AtomicU32>,
@@ -34,6 +35,7 @@ pub struct SystemKeys {
 
 impl SystemKeys {
     pub fn start(shared: Arc<Shared>) -> Self {
+        let events = shared.events.clone();
         *TARGET.lock() = Some((shared, HashSet::new()));
         let thread = Arc::new(AtomicU32::new(0));
         let id = thread.clone();
@@ -44,8 +46,12 @@ impl SystemKeys {
                 // thread that installed it before the thread ends.
                 unsafe {
                     let module = GetModuleHandleW(None).unwrap_or_default();
-                    let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), Some(module.into()), 0) else {
-                        return;
+                    let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), Some(module.into()), 0) {
+                        Ok(h) => h,
+                        Err(e) => {
+                            events.push("input", format!("Windows shortcuts stay on this laptop: {e}"));
+                            return;
+                        }
                     };
                     id.store(GetCurrentThreadId(), Relaxed);
                     let mut m = MSG::default();
@@ -84,16 +90,11 @@ impl Drop for SystemKeys {
     }
 }
 
-fn pressed(vk: u16) -> bool {
-    // SAFETY: no preconditions.
-    unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }
-}
-
 unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lParam points at this structure.
         let k = unsafe { &*(l.0 as *const KBDLLHOOKSTRUCT) };
-        if !k.flags.contains(LLKHF_INJECTED) && take(k) {
+        if take(k) {
             return LRESULT(1);
         }
     }
@@ -101,35 +102,67 @@ unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe { CallNextHookEx(None, code, w, l) }
 }
 
+/// The hook's way of naming keys, turned into ours.
+fn scan_of(code: u32, extended: bool) -> Scan {
+    let code = code as u8;
+    Scan {
+        code,
+        // Windows marks the right Shift as extended here; keyboards do not.
+        ext: extended && code != 0x36,
+    }
+}
+
+/// Returns true when Windows must not see the key.
 fn take(k: &KBDLLHOOKSTRUCT) -> bool {
     let mut g = TARGET.lock();
     let Some((shared, held)) = g.as_mut() else {
         return false;
     };
     let up = k.flags.contains(LLKHF_UP);
-    let vk = k.vkCode as u16;
-    let scan = Scan {
-        code: k.scanCode as u8,
-        ext: k.flags.contains(LLKHF_EXTENDED),
+    let active = ACTIVE.load(Relaxed);
+    // AltGr arrives with an invented left Ctrl, which the desktop's own
+    // keyboard layout will invent again.
+    if k.scanCode >= 0x200 {
+        return active;
+    }
+    let s = if k.scanCode == 0 {
+        // Remapping tools and touch keyboards may leave the scancode out.
+        // SAFETY: no preconditions.
+        let m = unsafe { MapVirtualKeyW(k.vkCode, MAPVK_VK_TO_VSC_EX) };
+        if m == 0 {
+            return false;
+        }
+        scan_of(m & 0xff, m & 0xe000 == 0xe000)
+    } else {
+        scan_of(k.scanCode, k.flags.contains(LLKHF_EXTENDED))
     };
     if up {
-        // Swallow a release only if the press was swallowed.
-        if held.remove(&k.vkCode) {
-            shared.input.key(scan, false);
-            return true;
+        // Pressed before we took over: Windows must see the release.
+        if !held.remove(&s) {
+            return false;
         }
+    } else if active {
+        held.insert(s);
+    } else {
         return false;
     }
-    let alt = pressed(VK_MENU.0);
-    let system = vk == VK_LWIN.0
-        || vk == VK_RWIN.0
-        || vk == VK_SNAPSHOT.0
-        || (alt && (vk == VK_TAB.0 || vk == VK_ESCAPE.0 || vk == VK_F4.0))
-        || (vk == VK_ESCAPE.0 && pressed(VK_CONTROL.0));
-    if !system || !ACTIVE.load(Relaxed) {
-        return false;
+    let v = shared.router.lock().key(s, !up, Instant::now());
+    if v.forward {
+        shared.input.key(s, !up);
     }
-    held.insert(k.vkCode);
-    shared.input.key(scan, true);
+    if let Some(a) = v.action {
+        shared.wake(Wake::Key(a));
+    }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn right_shift_is_not_extended() {
+        assert_eq!(scan_of(0x36, true), Scan { code: 0x36, ext: false });
+        assert_eq!(scan_of(0x1d, true), Scan { code: 0x1d, ext: true });
+        assert_eq!(scan_of(0x45, true), Scan { code: 0x45, ext: true });
+    }
 }

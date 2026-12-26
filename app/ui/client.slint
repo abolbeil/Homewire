@@ -2,7 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { Txt, Soft, Title, Head, Icon, Btn, Look, Switch, Choice, Setting, Fact, Tab, ThemeButton, House, Wire, Note, Digits, Sheet } from "parts.slint";
 
-export struct Desktop { name: string, id: string, address: string, when: string }
+export struct Desktop { name: string, id: string, address: string, when: string, wakes: bool }
 export struct Nearby { name: string, address: string }
 
 component KeyRow inherits Rectangle {
@@ -10,6 +10,14 @@ component KeyRow inherits Rectangle {
     HorizontalLayout { padding-top: 7px; padding-bottom: 7px; spacing: 18px;
         Rectangle { width: 52px; height: 36px; border-radius: 7px; background: Theme.field; border-width: 1px; border-color: Theme.line;
             Txt { text: root.key; font-weight: 700; font-size: 16px; } }
+        Txt { text: root.what; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+    }
+}
+
+component WideKey inherits Rectangle {
+    in property <string> key; in property <string> what;
+    HorizontalLayout { spacing: 14px;
+        Rectangle { width: 132px; height: 40px; border-radius: 7px; background: Theme.act; Txt { text: root.key; color: Theme.on-act; font-weight: 700; } }
         Txt { text: root.what; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
     }
 }
@@ -23,7 +31,7 @@ export component ClientWindow inherits Window {
     default-font-family: Theme.font;
 
     in-out property <int> page;
-    // idle, connecting, connected, reconnecting, refused
+    // idle, waking, connecting, connected, reconnecting, refused
     in property <string> state: "idle";
     in property <string> message;
     in property <string> hint;
@@ -35,7 +43,9 @@ export component ClientWindow inherits Window {
     in property <color> delay-tint: Theme.ink;
     in property <[float]> history;
     in property <int> tier; // 0 = automatic
-    in property <bool> fullscreen; in property <bool> overlay; in property <bool> mouse; in property <bool> clip-on; in property <bool> syskeys;
+    in property <bool> fullscreen; in property <bool> overlay; in property <bool> mouse; in property <bool> clip-on; in-out property <bool> syskeys: true;
+    in-out property <int> switch-key;
+    in property <bool> laptop-control;
 
     // none, search, busy, show, answered, done, error
     in-out property <string> adding: "none";
@@ -49,7 +59,7 @@ export component ClientWindow inherits Window {
     in-out property <bool> start-clipboard;
     in-out property <bool> keep-log;
 
-    callback connect(string); callback disconnect(); callback control(string); callback pick-tier(int);
+    callback connect(string); callback wake(string); callback disconnect(); callback control(string); callback pick-tier(int);
     callback add(); callback add-cancel(); callback add-pick(string); callback add-answer(bool); callback forget(string);
     callback settings-changed(); callback theme-changed(); callback open-logs();
 
@@ -70,7 +80,7 @@ export component ClientWindow inherits Window {
         Rectangle {
             if root.page == 0: VerticalLayout {
                 House {
-                    mode: state == "connected" ? Wire.connected : state == "reconnecting" ? Wire.broken : state == "connecting" ? Wire.waiting : state == "refused" ? Wire.blocked : Wire.idle;
+                    mode: state == "connected" ? Wire.connected : state == "reconnecting" ? Wire.broken : state == "connecting" || state == "waking" ? Wire.waiting : state == "refused" ? Wire.blocked : Wire.idle;
                     wifi: root.wifi;
                     sharing: state == "reconnecting";
                 }
@@ -83,6 +93,7 @@ export component ClientWindow inherits Window {
                             Title {
                                 text: state == "connected" ? "Connected to " + root.current
                                     : state == "connecting" ? "Connecting to " + root.current
+                                    : state == "waking" ? "Waking " + root.current
                                     : state == "reconnecting" ? "Reconnecting to " + root.current
                                     : state == "refused" ? root.current + " said no"
                                     : root.desktops.length == 0 ? "Add your desktop" : "Ready to connect";
@@ -90,6 +101,7 @@ export component ClientWindow inherits Window {
                             Soft {
                                 font-size: 16px;
                                 text: state == "connected" ? "Over " + root.link + ". The picture is in its own window."
+                                    : state == "waking" ? "This can take a minute. It connects by itself as soon as the desktop answers."
                                     : state == "connecting" ? (root.hint != "" ? root.hint : "Looking for it on your network.")
                                     : state == "reconnecting" ? "The link was lost. Homewire keeps trying and continues where you were."
                                     : state == "refused" ? root.hint
@@ -105,7 +117,10 @@ export component ClientWindow inherits Window {
                     if state == "idle" && root.desktops.length > 0: ScrollView { vertical-stretch: 1; VerticalLayout { alignment: start;
                         for d in root.desktops: Setting {
                             title: d.name; detail: d.when;
-                            Btn { big: true; look: Look.primary; icon: Icons.play; text: "Connect"; clicked => { root.connect(d.id); } }
+                            HorizontalLayout { spacing: 10px;
+                                if d.wakes: Btn { big: true; icon: Icons.power; text: "Wake"; clicked => { root.wake(d.id); } }
+                                Btn { big: true; look: Look.primary; icon: Icons.play; text: "Connect"; clicked => { root.connect(d.id); } }
+                            }
                         }
                     } }
                     if state == "connected" || state == "reconnecting": HorizontalLayout {
@@ -130,12 +145,19 @@ export component ClientWindow inherits Window {
                         Choice { options: ["Automatic", "Best", "Good", "Calm", "Smaller", "Small", "Lowest"]; index: root.tier; picked(i) => { root.pick-tier(i); } }
                         Rectangle { horizontal-stretch: 1; }
                     }
+                    if state == "connected": HorizontalLayout { spacing: 12px;
+                        Txt { text: "Keyboard and mouse"; font-weight: 600; vertical-alignment: center; }
+                        Choice { options: ["Desktop", "This laptop"]; index: root.laptop-control ? 1 : 0; picked(i) => { if ((i == 1) != root.laptop-control) { root.control("switch"); } } }
+                        Soft { text: root.switch-key == 0 ? "or press Ctrl+Alt+Enter in the picture" : root.switch-key == 1 ? "or press the right Ctrl key in the picture" : "or press Scroll Lock in the picture"; font-size: 14px; vertical-alignment: center; wrap: no-wrap; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Btn { icon: Icons.chart; text: "Task Manager"; clicked => { root.control("taskmanager"); } }
+                    }
                     if state == "connected": HorizontalLayout { spacing: 8px; alignment: start;
                         Btn { icon: Icons.full; text: "Full screen"; on: root.fullscreen; clicked => { root.control("fullscreen"); } }
                         Btn { icon: Icons.screens; text: "Next screen"; clicked => { root.control("monitor"); } }
                         Btn { icon: Icons.clip; text: "Clipboard"; on: root.clip-on; clicked => { root.control("clipboard"); } }
                         Btn { icon: Icons.mouse; text: "Capture mouse"; on: root.mouse; clicked => { root.control("mouse"); } }
-                        Btn { icon: Icons.chart; text: "Numbers"; on: root.overlay; clicked => { root.control("overlay"); } }
+                        Btn { icon: Icons.numbers; text: "Numbers"; on: root.overlay; clicked => { root.control("overlay"); } }
                         Btn { icon: Icons.refresh; text: "Refresh"; clicked => { root.control("refresh"); } }
                     }
                     if root.drops != "" && (state == "connected" || state == "reconnecting"): Soft { text: root.drops; font-size: 14px; }
@@ -168,7 +190,12 @@ export component ClientWindow inherits Window {
             if root.page == 2: VerticalLayout {
                 padding: 36px; spacing: 10px; alignment: start;
                 Title { text: "Shortcuts"; }
-                Soft { text: "In the picture window, hold these three and press one more key."; font-size: 16px; }
+                Soft { text: "They work in the picture window. Everything else you press goes to the desktop."; font-size: 16px; }
+                HorizontalLayout { spacing: 40px; padding-top: 8px;
+                    VerticalLayout { horizontal-stretch: 1; WideKey { key: root.switch-key == 0 ? "Ctrl Alt Enter" : root.switch-key == 1 ? "Right Ctrl" : "Scroll Lock"; what: "Keyboard and mouse to the laptop, or back"; } }
+                    VerticalLayout { horizontal-stretch: 1; WideKey { key: "Ctrl Alt End"; what: "Task Manager of the desktop"; } }
+                }
+                Soft { text: "For these, hold all three and press one more key."; font-size: 16px; }
                 HorizontalLayout { alignment: start; spacing: 8px; padding-top: 6px; padding-bottom: 12px;
                     for k in ["Ctrl", "Alt", "Shift"]: Rectangle { width: 76px; height: 44px; border-radius: 8px; background: Theme.act; Txt { text: k; color: Theme.on-act; font-weight: 700; } }
                 }
@@ -182,7 +209,7 @@ export component ClientWindow inherits Window {
                     }
                     VerticalLayout { alignment: start; horizontal-stretch: 1;
                         KeyRow { key: "C"; what: "Share the clipboard or stop"; }
-                        KeyRow { key: "G"; what: "Alt+Tab and the Windows key: desktop or laptop"; }
+                        KeyRow { key: "G"; what: "Windows shortcuts to the desktop, or not"; }
                         KeyRow { key: "0"; what: "Quality is automatic; 1 to 6 fixes it"; }
                         KeyRow { key: "K"; what: "Draw the whole picture again"; }
                         KeyRow { key: "R"; what: "Reconnect"; }
@@ -194,6 +221,8 @@ export component ClientWindow inherits Window {
                 padding: 36px; spacing: 8px;
                 Title { text: "Settings"; }
                 ScrollView { vertical-stretch: 1; VerticalLayout { alignment: start; padding-right: 12px;
+                    Setting { title: "Windows shortcuts go to the desktop"; detail: "Alt+Tab, the Windows key, Ctrl+Shift+Esc and the rest. When off, they act on this laptop."; Switch { label: "Windows shortcuts go to the desktop"; on: root.syskeys; toggled => { root.syskeys = !root.syskeys; root.settings-changed(); } } }
+                    Setting { title: "Switch keyboard and mouse with"; detail: "Moves control between desktop and laptop. A sign in the picture shows who has it."; Choice { options: ["Ctrl+Alt+Enter", "Right Ctrl", "Scroll Lock"]; index: root.switch-key; picked(i) => { root.switch-key = i; root.settings-changed(); } } }
                     Setting { title: "Open in full screen"; detail: "Ctrl+Alt+Shift+F leaves it."; Switch { label: "Open in full screen"; on: root.start-fullscreen; toggled => { root.start-fullscreen = !root.start-fullscreen; root.settings-changed(); } } }
                     Setting { title: "Show the numbers in the picture"; detail: "Delay, frame rate, link and more, in the corner of the picture."; Switch { label: "Show the numbers in the picture"; on: root.start-overlay; toggled => { root.start-overlay = !root.start-overlay; root.settings-changed(); } } }
                     Setting { title: "Share the clipboard from the start"; detail: "The desktop has to allow it too."; Switch { label: "Share the clipboard from the start"; on: root.start-clipboard; toggled => { root.start-clipboard = !root.start-clipboard; root.settings-changed(); } } }

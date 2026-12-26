@@ -33,6 +33,7 @@ export component HostWindow inherits Window {
 
     in property <[Check]> checks;
     in property <bool> checking;
+    in property <string> check-note;
 
     in property <[string]> monitors;
     in-out property <int> monitor;
@@ -159,7 +160,8 @@ export component HostWindow inherits Window {
                     VerticalLayout { alignment: center; Btn { big: true; look: Look.primary; icon: Icons.refresh; text: root.checking ? "Checking" : "Check now"; enabled: !root.checking; clicked => { root.run-checks(); } } }
                 }
                 Rectangle { height: 10px; }
-                ScrollView { vertical-stretch: 1; VerticalLayout { alignment: start;
+                if root.check-note != "": Note { text: root.check-note; }
+                ScrollView { vertical-stretch: 1; VerticalLayout { alignment: start; padding-right: 12px;
                     for c[i] in root.checks: Rectangle { VerticalLayout {
                         HorizontalLayout { padding-top: 14px; padding-bottom: 14px; spacing: 16px;
                             VerticalLayout { alignment: center; Rectangle { width: 34px; height: 34px; border-radius: 17px;

@@ -1,6 +1,5 @@
 //! The viewer window. Draws only when something changed.
 
-use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -14,18 +13,24 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::PhysicalKey;
 use winit::window::{CursorGrabMode, CustomCursor, Fullscreen, Window, WindowId};
 
 use crate::hud::{self, Panel};
 use crate::keys::scancode;
+use crate::router::{Action, TASK_MANAGER};
 use crate::shared::{Command, Shared, ViewCommand, ViewState, Wake};
+use crate::sign::{self, Sign};
 
 pub struct ViewOptions {
     pub fullscreen: bool,
     pub hud: bool,
     pub title: String,
+    /// Windows shortcuts such as Alt+Tab go to the desktop.
+    pub shortcuts: bool,
 }
+
+const SIGN_TIME: Duration = Duration::from_millis(2200);
 
 type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
 
@@ -44,9 +49,13 @@ struct View {
     relative: bool,
     focused: bool,
     grab_keys: bool,
-    down: HashSet<KeyCode>,
-    /// Keys whose press was a viewer shortcut; their release stays here too.
-    eaten: HashSet<KeyCode>,
+    /// Keyboard and mouse stay on the laptop.
+    laptop: bool,
+    /// The sign on show and since when.
+    sign: Option<(Sign, Instant)>,
+    badge: Sign,
+    /// The pointer in the window.
+    mouse: (f64, f64),
     cursor_version: u64,
     cursor_shape: Option<Arc<CursorShape>>,
     wheel: (f64, f64),
@@ -63,6 +72,7 @@ pub fn run(s: Arc<Shared>, cmd: UnboundedSender<Command>, opt: ViewOptions) -> R
     }));
     let mut v = View {
         hud: opt.hud,
+        grab_keys: opt.shortcuts,
         s,
         cmd,
         opt,
@@ -75,9 +85,10 @@ pub fn run(s: Arc<Shared>, cmd: UnboundedSender<Command>, opt: ViewOptions) -> R
         banner: None,
         relative: false,
         focused: false,
-        grab_keys: true,
-        down: HashSet::new(),
-        eaten: HashSet::new(),
+        laptop: false,
+        sign: None,
+        badge: Sign::badge(),
+        mouse: (0.0, 0.0),
         cursor_version: 0,
         cursor_shape: None,
         wheel: (0.0, 0.0),
@@ -112,6 +123,9 @@ impl View {
         self.surface = Some(Surface::new(&ctx, w.clone()).map_err(|e| anyhow!("{e}"))?);
         let sz = w.inner_size();
         self.window = Some(w);
+        self.title();
+        // Tell once how to get back to the laptop.
+        self.remind();
         self.publish();
         self.resize(sz.width, sz.height);
         Ok(())
@@ -148,6 +162,7 @@ impl View {
             self.pic = (p.width, p.height);
         }
         let (ax, ay, aw, ah) = self.area();
+        let (sx, sy, _) = self.sign_at();
         let Some(surface) = self.surface.as_mut() else { return Ok(()) };
         surface.resize(nw, nh).map_err(|e| anyhow!("{e}"))?;
         let mut buf = surface.buffer_mut().map_err(|e| anyhow!("{e}"))?;
@@ -182,6 +197,16 @@ impl View {
         if self.hud {
             self.hud_panel.blend(&mut buf, wu, hu, 8, 8);
         }
+        if self.laptop {
+            sign::frame(&mut buf, wu, hu, 0xf2c230);
+        }
+        let sign = match &self.sign {
+            Some((s, _)) => Some(s),
+            None => self.laptop.then_some(&self.badge),
+        };
+        if let Some(s) = sign {
+            s.draw(&mut buf, wu, hu, sx, sy);
+        }
         if let Some(win) = &self.window {
             win.pre_present_notify();
         }
@@ -193,6 +218,15 @@ impl View {
     }
 
     fn update_text(&mut self) {
+        // A missed focus message must not leave the keyboard half captured.
+        let focus = self.window.as_ref().is_some_and(|w| w.has_focus());
+        if focus != self.focused {
+            self.focused = focus;
+            self.sync_syskeys();
+            if !focus {
+                self.s.input.release_all();
+            }
+        }
         let due = self.hud_drawn.is_none_or(|t| t.elapsed() > Duration::from_millis(240));
         let sample = self.s.sample.lock().clone();
         let b = hud::banner(&sample.state, &sample.last_disconnect, *self.s.status.lock());
@@ -255,42 +289,71 @@ impl View {
         let _ = self.cmd.send(c);
     }
 
-    /// Ctrl+Alt+Shift+letter controls the viewer itself.
-    fn shortcut(&mut self, k: KeyCode) -> bool {
-        use KeyCode as K;
-        let held = |a, b| self.down.contains(&a) || self.down.contains(&b);
-        if !(held(K::ControlLeft, K::ControlRight) && held(K::AltLeft, K::AltRight) && held(K::ShiftLeft, K::ShiftRight)) {
-            return false;
-        }
-        let digit = match k {
-            K::Digit1 => Some(0),
-            K::Digit2 => Some(1),
-            K::Digit3 => Some(2),
-            K::Digit4 => Some(3),
-            K::Digit5 => Some(4),
-            K::Digit6 => Some(5),
-            _ => None,
-        };
+    /// Carries out a viewer shortcut.
+    fn act(&mut self, a: Action) {
         // The modifiers were already forwarded; let go of them on the host.
         self.s.input.release_all();
-        if let Some(d) = digit {
-            self.send(Command::LockTier(Some(d)));
-            return true;
+        match a {
+            Action::Switch => self.command(ViewCommand::Switch),
+            Action::Overlay => self.command(ViewCommand::Overlay),
+            Action::Fullscreen => self.command(ViewCommand::Fullscreen),
+            Action::Mouse => self.command(ViewCommand::Mouse),
+            Action::SystemKeys => self.command(ViewCommand::SystemKeys),
+            Action::TaskManager => self.command(ViewCommand::TaskManager),
+            Action::Quit => self.send(Command::Quit(true)),
+            Action::Clipboard => self.send(Command::ToggleClipboard),
+            Action::NextMonitor => self.send(Command::NextMonitor),
+            Action::Refresh => self.send(Command::Keyframe),
+            Action::Reconnect => self.send(Command::Reconnect),
+            Action::Tier(t) => self.send(Command::LockTier(t)),
         }
-        match k {
-            K::KeyQ => self.send(Command::Quit(true)),
-            K::KeyH => self.command(ViewCommand::Overlay),
-            K::KeyF => self.command(ViewCommand::Fullscreen),
-            K::KeyM => self.command(ViewCommand::Mouse),
-            K::KeyC => self.send(Command::ToggleClipboard),
-            K::KeyN => self.send(Command::NextMonitor),
-            K::KeyK => self.send(Command::Keyframe),
-            K::KeyR => self.send(Command::Reconnect),
-            K::KeyG => self.command(ViewCommand::SystemKeys),
-            K::Digit0 => self.send(Command::LockTier(None)),
-            _ => return false,
+    }
+
+    fn set_control(&mut self, desktop: bool) {
+        let key = {
+            let mut r = self.s.router.lock();
+            r.set_desktop(desktop);
+            r.switch
+        };
+        if !desktop && self.relative {
+            self.set_relative(false);
         }
-        true
+        self.s.input.set_paused(!desktop);
+        self.laptop = !desktop;
+        self.sign = Some((Sign::control(desktop, key), Instant::now()));
+        self.s.events.push("input", if desktop { "controlling the desktop" } else { "controlling this laptop" });
+        self.title();
+        self.sync_syskeys();
+        self.publish();
+        self.redraw();
+    }
+
+    fn title(&self) {
+        if let Some(w) = &self.window {
+            w.set_title(if self.laptop { "Homewire: controlling this laptop" } else { "Homewire: controlling the desktop" });
+        }
+    }
+
+    /// Where the sign, or the badge that remains of it, is drawn.
+    fn sign_at(&self) -> (usize, usize, &Sign) {
+        let w = self.size.0 as usize;
+        match &self.sign {
+            Some((s, _)) => (w.saturating_sub(s.width) / 2, 36, s),
+            None => (w.saturating_sub(self.badge.width + 16), 16, &self.badge),
+        }
+    }
+
+    fn on_sign(&self) -> bool {
+        let (x, y, s) = self.sign_at();
+        let inside = |v: f64, from: usize, len: usize| v >= from as f64 && v < (from + len) as f64;
+        inside(self.mouse.0, x, s.width) && inside(self.mouse.1, y, s.height)
+    }
+
+    /// Shows again who has control, for a click that would go nowhere.
+    fn remind(&mut self) {
+        let key = self.s.router.lock().switch;
+        self.sign = Some((Sign::control(!self.laptop, key), Instant::now()));
+        self.redraw();
     }
 
     fn command(&mut self, c: ViewCommand) {
@@ -307,7 +370,22 @@ impl View {
                     w.set_fullscreen((!on).then_some(Fullscreen::Borderless(None)));
                 }
             }
+            ViewCommand::Switch => {
+                let desktop = self.laptop;
+                if let (false, true, Some(w)) = (self.focused, desktop, &self.window) {
+                    w.focus_window();
+                }
+                self.set_control(desktop);
+            }
+            ViewCommand::TaskManager => {
+                for (k, down) in TASK_MANAGER.iter().map(|k| (k, true)).chain(TASK_MANAGER.iter().rev().map(|k| (k, false))) {
+                    self.s.input.key(*k, down);
+                }
+            }
             ViewCommand::Mouse => {
+                if self.laptop {
+                    self.set_control(true);
+                }
                 // Asked for from the app's window: come to the front first.
                 if let (false, Some(w)) = (self.focused, &self.window) {
                     w.focus_window();
@@ -332,12 +410,13 @@ impl View {
             overlay: self.hud,
             mouse_captured: self.relative,
             system_keys: self.grab_keys,
+            laptop_control: self.laptop,
         };
     }
 
     fn sync_syskeys(&self) {
         #[cfg(windows)]
-        crate::syskeys::ACTIVE.store(self.focused && self.grab_keys, Relaxed);
+        crate::syskeys::ACTIVE.store(self.focused && self.grab_keys && !self.laptop, Relaxed);
     }
 }
 
@@ -375,21 +454,31 @@ impl ApplicationHandler<Wake> for View {
             Wake::Hud => self.update_text(),
             Wake::Quit => el.exit(),
             Wake::Do(c) => self.command(c),
+            Wake::Key(a) => self.act(a),
         }
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let mut next = None;
+        if let Some((_, t)) = &self.sign {
+            let due = *t + SIGN_TIME;
+            if Instant::now() >= due {
+                self.sign = None;
+                self.redraw();
+            } else {
+                next = Some(due);
+            }
+        }
         if let Some(t) = self.resized {
             let due = t + Duration::from_millis(200);
             if Instant::now() >= due {
                 self.resized = None;
                 self.send(Command::Viewport(self.size.0.min(16384) as u16, self.size.1.min(16384) as u16));
             } else {
-                el.set_control_flow(ControlFlow::WaitUntil(due));
-                return;
+                next = Some(next.map_or(due, |n: Instant| n.min(due)));
             }
         }
-        el.set_control_flow(ControlFlow::Wait);
+        el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, e: DeviceEvent) {
@@ -418,8 +507,7 @@ impl ApplicationHandler<Wake> for View {
             }
             WindowEvent::Focused(on) => {
                 self.focused = on;
-                self.down.clear();
-                self.eaten.clear();
+                self.s.router.lock().forget();
                 self.sync_syskeys();
                 if !on {
                     self.s.input.release_all();
@@ -433,28 +521,18 @@ impl ApplicationHandler<Wake> for View {
                 if is_synthetic {
                     return;
                 }
+                let Some(k) = scancode(k) else { return };
                 let down = event.state == ElementState::Pressed;
-                if down {
-                    self.down.insert(k);
-                    if self.eaten.contains(&k) {
-                        return; // auto-repeat of a shortcut
-                    }
-                    if !event.repeat && self.shortcut(k) {
-                        self.eaten.insert(k);
-                        self.sync_syskeys();
-                        return;
-                    }
-                } else {
-                    self.down.remove(&k);
-                    if self.eaten.remove(&k) {
-                        return;
-                    }
+                let v = self.s.router.lock().key(k, down, Instant::now());
+                if v.forward {
+                    self.s.input.key(k, down);
                 }
-                if let Some(s) = scancode(k) {
-                    self.s.input.key(s, down);
+                if let Some(a) = v.action {
+                    self.act(a);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                self.mouse = (position.x, position.y);
                 if self.relative {
                     return;
                 }
@@ -468,6 +546,16 @@ impl ApplicationHandler<Wake> for View {
                 self.s.input.move_abs(n(position.x, ax, aw), n(position.y, ay, ah));
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if self.laptop {
+                    if state == ElementState::Pressed {
+                        if self.on_sign() {
+                            self.set_control(true);
+                        } else {
+                            self.remind();
+                        }
+                    }
+                    return;
+                }
                 let b = match button {
                     MouseButton::Left => Button::Left,
                     MouseButton::Right => Button::Right,

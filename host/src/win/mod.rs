@@ -22,6 +22,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, OpenInputDesktop, SetThreadDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, HDESK,
 };
+use windows::Win32::System::Power::{
+    SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 
 use crate::platform::{Acquire, Backend, CursorSource, EncodeParams, Injector, Platform};
@@ -244,6 +247,15 @@ impl Platform for WindowsPlatform {
     }
     fn hidden(&self) -> bool {
         InputDesktop::open().is_none()
+    }
+    fn keep_awake(&self, on: bool) {
+        // Watching is not input, so Windows would sleep or blank the screen in
+        // the middle of a session.
+        let what = if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED } else { ES_CONTINUOUS };
+        // SAFETY: no preconditions; the state belongs to the calling thread.
+        unsafe {
+            SetThreadExecutionState(what);
+        }
     }
     fn monitor_count(&self) -> usize {
         monitors().len()

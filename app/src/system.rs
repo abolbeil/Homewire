@@ -9,6 +9,16 @@ pub struct Network {
     pub public: bool,
 }
 
+/// Whether a laptop can switch this computer on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WakeStatus {
+    pub cable: bool,
+    /// The network card listens for the signal.
+    pub card: bool,
+    /// Windows' Fast Startup leaves most cards deaf after shutting down.
+    pub fast_startup: bool,
+}
+
 pub use imp::*;
 
 /// Runs one of the chores that need administrator rights, when this program
@@ -17,6 +27,7 @@ pub fn helper(args: &[String]) -> Option<i32> {
     let r = match args.first().map(String::as_str) {
         Some("--setup-firewall") => imp::write_firewall_rule(),
         Some("--trust-networks") => imp::make_networks_private(),
+        Some("--setup-wake") => imp::setup_wake(),
         _ => return None,
     };
     Some(i32::from(r.is_err()))
@@ -24,8 +35,14 @@ pub fn helper(args: &[String]) -> Option<i32> {
 
 #[cfg(not(windows))]
 mod imp {
-    use super::{Network, Result};
+    use super::{Network, Result, WakeStatus};
     pub const SUPPORTED: bool = false;
+    pub fn wake_status() -> Option<WakeStatus> {
+        None
+    }
+    pub fn setup_wake() -> Result<()> {
+        Ok(())
+    }
     pub fn firewall_ok() -> bool {
         true
     }
@@ -76,7 +93,7 @@ mod imp {
     use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, SW_HIDE, SW_SHOWNORMAL};
 
-    use super::{Network, Result};
+    use super::{Network, Result, WakeStatus};
     use homewire_proto::{DEFAULT_FIND_PORT, DEFAULT_PAIR_PORT, DEFAULT_PORT};
 
     pub const SUPPORTED: bool = true;
@@ -119,6 +136,44 @@ mod imp {
             &program, "remoteip=localsubnet", "profile=private,domain",
         ])?;
         ensure!(ok, "Windows refused the firewall rule: {}", text.trim());
+        Ok(())
+    }
+
+    /// Wired cards that are plugged in, shared by both scripts below.
+    const CARDS: &str = "$ErrorActionPreference='Stop'; $cards=@(Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' -and $_.MediaType -eq '802.3' });";
+
+    fn powershell(script: &str) -> Result<(bool, String)> {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        let o = Command::new(format!("{root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"))
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .creation_flags(NO_WINDOW)
+            .output()
+            .context("cannot ask Windows about the network card")?;
+        Ok((o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned()))
+    }
+
+    pub fn wake_status() -> Option<WakeStatus> {
+        let (ok, text) = powershell(&format!(
+            "{CARDS} 'cards={{0}}' -f $cards.Count; \
+             $on=@($cards | Where-Object {{ (Get-NetAdapterPowerManagement -Name ([WildcardPattern]::Escape($_.Name))).WakeOnMagicPacket -eq 'Enabled' }}); \
+             'on={{0}}' -f $on.Count; \
+             'fast={{0}}' -f (Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power' -Name HiberbootEnabled -ErrorAction SilentlyContinue).HiberbootEnabled"
+        ))
+        .ok()?;
+        let n = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key)?.parse::<u32>().ok()).unwrap_or(0);
+        ok.then(|| WakeStatus { cable: n("cards=") > 0, card: n("on=") > 0, fast_startup: n("fast=") > 0 })
+    }
+
+    pub fn setup_wake() -> Result<()> {
+        let (ok, text) = powershell(&format!(
+            "{CARDS} if ($cards.Count -eq 0) {{ exit 2 }}; \
+             foreach ($c in $cards) {{ \
+               Set-NetAdapterPowerManagement -Name ([WildcardPattern]::Escape($c.Name)) -WakeOnMagicPacket Enabled; \
+               & \"$env:SystemRoot\\System32\\powercfg.exe\" /deviceenablewake $c.InterfaceDescription | Out-Null \
+             }}; \
+             Set-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power' -Name HiberbootEnabled -Value 0; exit 0"
+        ))?;
+        ensure!(ok, "the network card did not accept the setting: {}", text.trim());
         Ok(())
     }
 

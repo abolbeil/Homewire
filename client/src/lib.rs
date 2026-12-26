@@ -7,8 +7,10 @@ pub mod keys;
 pub mod link;
 pub mod pair;
 pub mod reorder;
+pub mod router;
 pub mod scale;
 pub mod shared;
+pub mod sign;
 #[cfg(windows)]
 pub mod syskeys;
 pub mod view;
