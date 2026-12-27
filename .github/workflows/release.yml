@@ -9,8 +9,11 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      # No extra DLLs needed.
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Read the version
         shell: bash
         env:
@@ -24,8 +27,6 @@ jobs:
           echo "V=$V" >> "$GITHUB_ENV"
       - name: Build
         shell: bash
-        env:
-          RUSTFLAGS: -C target-feature=+crt-static
         run: |
           rustup toolchain install stable --profile minimal
           cargo +stable build --release --locked -p homewire-app -p homewire-netlab

@@ -82,7 +82,8 @@ pub async fn is_on(ip: Option<IpAddr>) -> bool {
 }
 
 async fn answers(a: SocketAddr) -> bool {
-    match tokio::time::timeout(Duration::from_millis(1200), tokio::net::TcpStream::connect(a)).await {
+    // Windows tries a refused connection again for two seconds before it says so.
+    match tokio::time::timeout(Duration::from_millis(3500), tokio::net::TcpStream::connect(a)).await {
         Ok(Ok(_)) => true,
         Ok(Err(e)) => e.kind() == std::io::ErrorKind::ConnectionRefused,
         Err(_) => false,
