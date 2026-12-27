@@ -1,9 +1,9 @@
-# Pushing a tag such as v0.4.0 builds the Windows programs and publishes them
-# as a release. Homewire's update check looks at the newest release.
+# Publishes the version in Cargo.toml: on GitHub, choose Actions, Release,
+# Run workflow. It builds the Windows programs, tests them, and creates the
+# release with its tag. Homewire's update check looks at the newest release.
 name: Release
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -11,9 +11,17 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: The tag must match the version
+      - name: Read the version
         shell: bash
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1 | tr -d '\r')
+          [[ $V =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "odd version: $V"; exit 1; }
+          if gh release view "v$V" >/dev/null 2>&1; then
+            echo "Version $V is already published. Raise it in Cargo.toml first."; exit 1
+          fi
+          echo "V=$V" >> "$GITHUB_ENV"
       - name: Build
         shell: bash
         env:
@@ -35,5 +43,5 @@ jobs:
           cp README.md out/Homewire/Read-me-first.txt
           cp LICENSE out/Homewire/LICENSE.txt
           (cd out && 7z a -tzip Homewire-Windows.zip Homewire)
-          gh release create "$GITHUB_REF_NAME" --title "Homewire ${GITHUB_REF_NAME#v}" --generate-notes \
+          gh release create "v$V" --target "$GITHUB_SHA" --title "Homewire $V" --generate-notes \
             out/Homewire-Windows.zip out/Homewire/HomewireHost.exe out/Homewire/HomewireClient.exe
