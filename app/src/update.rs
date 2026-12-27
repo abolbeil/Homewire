@@ -143,37 +143,35 @@ macro_rules! updates {
         ui.set_version(homewire_proto::discover::VERSION.into());
         let look = {
             let (w, found) = (ui.as_weak(), found.clone());
-            move |asked: bool| {
+            move || {
+                let _ = w.upgrade_in_event_loop(|ui| {
+                    if ui.get_update_state() != "downloading" {
+                        ui.set_update_state("checking".into());
+                    }
+                });
                 let r = $crate::update::check($program);
-                let note = match &r {
-                    Ok(Some(_)) => String::new(),
-                    Ok(None) => "You have the newest version.".into(),
-                    Err(e) => format!("Could not look for updates: {e:#}."),
+                let (state, note, version) = match &r {
+                    Ok(Some(r)) => ("available", String::new(), r.version.clone()),
+                    Ok(None) => ("current", String::new(), String::new()),
+                    Err(e) => ("failed", format!("Could not check for updates: {e:#}."), String::new()),
                 };
-                let version = r.as_ref().ok().and_then(|r| r.as_ref()).map(|r| r.version.clone()).unwrap_or_default();
                 if let Ok(Some(r)) = r {
                     *found.lock() = Some(r);
                 }
                 let _ = w.upgrade_in_event_loop(move |ui| {
-                    if !version.is_empty() {
+                    if ui.get_update_state() != "downloading" {
                         ui.set_update(version.into());
-                    }
-                    if asked {
                         ui.set_update_note(note.into());
-                        ui.set_update_busy(false);
+                        ui.set_update_state(state.into());
                     }
                 });
             }
         };
         {
-            let (look, w) = (look.clone(), ui.as_weak());
+            let look = look.clone();
             ui.on_update_look(move || {
-                if let Some(ui) = w.upgrade() {
-                    ui.set_update_busy(true);
-                    ui.set_update_note("".into());
-                }
                 let look = look.clone();
-                std::thread::spawn(move || look(true));
+                std::thread::spawn(look);
             });
         }
         {
@@ -181,8 +179,7 @@ macro_rules! updates {
             ui.on_update_install(move || {
                 let Some(ui) = w.upgrade() else { return };
                 let Some(r) = found.lock().clone() else { return };
-                ui.set_update_busy(true);
-                ui.set_update_note("".into());
+                ui.set_update_state("downloading".into());
                 let w = ui.as_weak();
                 std::thread::spawn(move || {
                     let done = $crate::update::install(&r).and_then(|exe| {
@@ -194,7 +191,7 @@ macro_rules! updates {
                             let _ = slint::quit_event_loop();
                         }
                         Err(e) => {
-                            ui.set_update_busy(false);
+                            ui.set_update_state("failed".into());
                             ui.set_update_note(format!("The update did not work: {e:#}.").into());
                         }
                     });
@@ -204,7 +201,7 @@ macro_rules! updates {
         let allowed = $allowed;
         std::thread::spawn(move || loop {
             if allowed() {
-                look(false);
+                look();
             }
             std::thread::sleep(std::time::Duration::from_secs(24 * 3600));
         });

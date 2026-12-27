@@ -24,7 +24,7 @@ From then on: open both, choose **Connect**.
 
 Once a day Homewire looks on GitHub for a newer version. When there is one, **Home** shows it, and **Update now** installs it and starts Homewire again. Nothing is installed without your click. Update both computers: the bottom left corner shows each version.
 
-You can switch this off under **Settings > Look for updates**. The question to GitHub is the only thing Homewire ever sends outside your home; your screen, keyboard and mouse never leave it.
+You can switch this off under **Settings > Check for updates every day**. **Check for updates** there looks at once, and the bottom left corner says whether you are up to date. The question to GitHub is the only thing Homewire ever sends outside your home; your screen, keyboard and mouse never leave it.
 
 Versions before 0.4.0 cannot do this yet. Download the newest [release](https://github.com/abolbeil/Homewire/releases/latest) and replace the program on both computers. Your pairing and settings stay.
 

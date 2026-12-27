@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Txt, Soft, Title, Head, Icon, Btn, Look, Switch, Choice, Setting, Fact, Tab, ThemeButton, House, Wire, Link, Note, Digits, Sheet } from "parts.slint";
+import { Txt, Soft, Title, Head, Icon, Btn, Look, Switch, Choice, Setting, Fact, Tab, ThemeButton, VersionTag, House, Wire, Link, Note, Digits, Sheet } from "parts.slint";
 
 export struct Desktop { name: string, id: string, address: string, when: string, wakes: bool }
 export struct Nearby { version: string, name: string, address: string }
@@ -47,8 +47,11 @@ export component ClientWindow inherits Window {
     in-out property <int> page;
     in property <string> version;
     // A newer version, if there is one.
-    in property <string> update; in property <bool> update-busy; in property <string> update-note;
+    in property <string> update; in property <string> update-note;
+    // empty, checking, current, available, downloading, failed
+    in-out property <string> update-state;
     in-out property <bool> look-for-updates: true;
+    property <bool> can-update: state == "idle"; // it would cut the connection
     callback update-look(); callback update-install();
     // What is known about the version on both computers, once connected.
     in property <string> versions; in property <bool> versions-differ;
@@ -103,7 +106,7 @@ export component ClientWindow inherits Window {
                 Tab { icon: Icons.gear; text: "Settings"; current: root.page == 3; clicked => { root.page = 3; } }
                 Rectangle { vertical-stretch: 1; }
                 ThemeButton { changed => { root.theme-changed(); } }
-                Soft { text: "Version " + root.version; font-size: 12px; horizontal-alignment: center; wrap: no-wrap; }
+                VersionTag { version: root.version; state: root.update-state; clicked => { root.page = 3; } }
             }
         }
         Rectangle {
@@ -180,9 +183,9 @@ export component ClientWindow inherits Window {
                         Choice { options: ["Automatic", "Best", "Good", "Calm", "Smaller", "Small", "Lowest"]; index: root.tier; picked(i) => { root.pick-tier(i); } }
                         Rectangle { horizontal-stretch: 1; }
                     }
-                    if root.update != "" && state == "idle": Note { icon: Icons.refresh; tint: root.update-note != "" ? Theme.warn : Theme.act;
-                        text: root.update-busy ? "Downloading version " + root.update + ". Homewire then starts again by itself." : root.update-note != "" ? root.update-note : "Version " + root.update + " is available. Update both computers.";
-                        Btn { look: Look.primary; text: root.update-busy ? "Updating" : "Update now"; enabled: !root.update-busy; clicked => { root.update-install(); } } }
+                    if root.update != "" && state == "idle": Note { icon: Icons.refresh; tint: root.update-state == "failed" ? Theme.warn : Theme.act;
+                        text: root.update-state == "downloading" ? "Downloading version " + root.update + ". Homewire then starts again by itself." : root.update-state == "failed" ? root.update-note : "Version " + root.update + " is available. Update both computers.";
+                        Btn { look: Look.primary; text: root.update-state == "downloading" ? "Updating" : "Update now"; enabled: root.update-state != "downloading"; clicked => { root.update-install(); } } }
                     if state == "connected": HorizontalLayout { spacing: 12px;
                         Txt { text: "Keyboard and mouse"; font-weight: 600; vertical-alignment: center; }
                         Choice { options: ["Remote Windows", "This laptop"]; index: root.laptop-control ? 1 : 0; picked(i) => { if ((i == 1) != root.laptop-control) { root.control("switch"); } } }
@@ -261,15 +264,23 @@ export component ClientWindow inherits Window {
                 padding: 36px; spacing: 8px;
                 Title { text: "Settings"; }
                 ScrollView { vertical-stretch: 1; VerticalLayout { alignment: start; padding-right: 12px;
+                    Setting { title: "Homewire " + root.version;
+                        detail: root.update-state == "current" ? "Up to date. This is the newest version."
+                            : root.update-state == "checking" ? "Checking for a newer version."
+                            : root.update-state == "available" ? "Version " + root.update + " is available. Update both computers."
+                            : root.update-state == "downloading" ? "Downloading version " + root.update + ". Homewire then starts again by itself."
+                            : root.update-state == "failed" ? root.update-note : "Not checked for updates yet.";
+                        HorizontalLayout { spacing: 10px;
+                            if root.update != "": Btn { look: Look.primary; icon: Icons.refresh; text: "Update now"; enabled: root.can-update && root.update-state != "downloading"; clicked => { root.update-install(); } }
+                            if root.update == "": Btn { icon: Icons.refresh; text: "Check for updates"; enabled: root.update-state != "checking"; clicked => { root.update-look(); } }
+                        } }
+                    Setting { title: "Check for updates every day"; detail: "On GitHub. Homewire tells you and installs nothing by itself."; Switch { label: "Check for updates every day"; on: root.look-for-updates; toggled => { root.look-for-updates = !root.look-for-updates; root.settings-changed(); } } }
                     Setting { title: "Send Windows shortcuts to the remote Windows"; detail: "Alt+Tab, the Windows key, Ctrl+Shift+Esc and the rest. In full screen they always go there."; Switch { label: "Send Windows shortcuts to the remote Windows"; on: root.syskeys; toggled => { root.syskeys = !root.syskeys; root.settings-changed(); } } }
                     Setting { title: "Switch keyboard and mouse with"; detail: "Between remote Windows and this laptop. In full screen it also leaves and returns to full screen."; Choice { options: ["Ctrl+Alt+Enter", "Right Ctrl", "Scroll Lock"]; index: root.switch-key; picked(i) => { root.switch-key = i; root.settings-changed(); } } }
                     Setting { title: "Open in full screen"; detail: "Full screen gives the remote Windows full control of keyboard and mouse."; Switch { label: "Open in full screen"; on: root.start-fullscreen; toggled => { root.start-fullscreen = !root.start-fullscreen; root.settings-changed(); } } }
                     Setting { title: "Show the numbers in the picture"; detail: "Delay, frame rate, link and more, in the corner of the picture."; Switch { label: "Show the numbers in the picture"; on: root.start-overlay; toggled => { root.start-overlay = !root.start-overlay; root.settings-changed(); } } }
                     Setting { title: "Share the clipboard from the start"; detail: "The desktop has to allow it too."; Switch { label: "Share the clipboard from the start"; on: root.start-clipboard; toggled => { root.start-clipboard = !root.start-clipboard; root.settings-changed(); } } }
                     Setting { title: "Keep a log"; detail: "Writes one line a second, for finding out why a connection was bad."; HorizontalLayout { spacing: 12px; if root.keep-log: Btn { text: "Open folder"; clicked => { root.open-logs(); } } VerticalLayout { alignment: center; Switch { label: "Keep a log"; on: root.keep-log; toggled => { root.keep-log = !root.keep-log; root.settings-changed(); } } } } }
-                    Setting { title: "Look for updates"; detail: root.update-note != "" ? root.update-note : root.update != "" ? "Version " + root.update + " is available, see Home." : "Once a day, on GitHub. Homewire asks before it installs anything.";
-                        HorizontalLayout { spacing: 12px; Btn { text: root.update-busy ? "Looking" : "Look now"; enabled: !root.update-busy; clicked => { root.update-look(); } }
-                            VerticalLayout { alignment: center; Switch { label: "Look for updates"; on: root.look-for-updates; toggled => { root.look-for-updates = !root.look-for-updates; root.settings-changed(); } } } } }
                     Setting { title: "Appearance"; Choice { options: ["Follow system", "Light", "Dark"]; index: Theme.choice; picked(i) => { Theme.choice = i; root.theme-changed(); } } }
                     Setting { title: "Keep pictures still"; detail: "Stops the moving wire and waves in the house picture."; Switch { label: "Keep pictures still"; on: Theme.calm; toggled => { Theme.calm = !Theme.calm; root.theme-changed(); } } }
                 } }

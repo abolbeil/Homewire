@@ -237,6 +237,24 @@ export component ThemeButton inherits Tab {
     clicked => { Theme.choice = Math.mod(Theme.choice + 1, 3); root.changed(); }
 }
 
+// The version, and whether it is the newest one.
+export component VersionTag inherits Rectangle {
+    in property <string> version;
+    in property <string> state;
+    callback clicked();
+    height: 38px;
+    accessible-role: button;
+    accessible-label: "Version " + version + ". " + words;
+    accessible-action-default => { root.clicked(); }
+    private property <string> words: state == "current" ? "Up to date" : state == "checking" ? "Checking" : state == "available" ? "Update ready" : state == "downloading" ? "Updating" : state == "failed" ? "Not checked" : "";
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    VerticalLayout { alignment: center;
+        Soft { text: "Version " + root.version; font-size: 12px; horizontal-alignment: center; wrap: no-wrap; }
+        Txt { text: root.words; font-size: 12px; font-weight: 600; horizontal-alignment: center;
+            color: root.state == "current" ? Theme.good : root.state == "available" || root.state == "downloading" ? Theme.act : Theme.soft; }
+    }
+}
+
 export enum Wire { idle, waiting, connected, broken, blocked }
 
 // A length of wire. `along` is its long side.
