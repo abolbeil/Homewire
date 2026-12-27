@@ -46,6 +46,10 @@ export component ClientWindow inherits Window {
 
     in-out property <int> page;
     in property <string> version;
+    // A newer version, if there is one.
+    in property <string> update; in property <bool> update-busy; in property <string> update-note;
+    in-out property <bool> look-for-updates: true;
+    callback update-look(); callback update-install();
     // What is known about the version on both computers, once connected.
     in property <string> versions; in property <bool> versions-differ;
     // idle, waking, connecting, connected, reconnecting, refused
@@ -176,6 +180,9 @@ export component ClientWindow inherits Window {
                         Choice { options: ["Automatic", "Best", "Good", "Calm", "Smaller", "Small", "Lowest"]; index: root.tier; picked(i) => { root.pick-tier(i); } }
                         Rectangle { horizontal-stretch: 1; }
                     }
+                    if root.update != "" && state == "idle": Note { icon: Icons.refresh; tint: root.update-note != "" ? Theme.warn : Theme.act;
+                        text: root.update-busy ? "Downloading version " + root.update + ". Homewire then starts again by itself." : root.update-note != "" ? root.update-note : "Version " + root.update + " is available. Update both computers.";
+                        Btn { look: Look.primary; text: root.update-busy ? "Updating" : "Update now"; enabled: !root.update-busy; clicked => { root.update-install(); } } }
                     if state == "connected": HorizontalLayout { spacing: 12px;
                         Txt { text: "Keyboard and mouse"; font-weight: 600; vertical-alignment: center; }
                         Choice { options: ["Remote Windows", "This laptop"]; index: root.laptop-control ? 1 : 0; picked(i) => { if ((i == 1) != root.laptop-control) { root.control("switch"); } } }
@@ -260,6 +267,9 @@ export component ClientWindow inherits Window {
                     Setting { title: "Show the numbers in the picture"; detail: "Delay, frame rate, link and more, in the corner of the picture."; Switch { label: "Show the numbers in the picture"; on: root.start-overlay; toggled => { root.start-overlay = !root.start-overlay; root.settings-changed(); } } }
                     Setting { title: "Share the clipboard from the start"; detail: "The desktop has to allow it too."; Switch { label: "Share the clipboard from the start"; on: root.start-clipboard; toggled => { root.start-clipboard = !root.start-clipboard; root.settings-changed(); } } }
                     Setting { title: "Keep a log"; detail: "Writes one line a second, for finding out why a connection was bad."; HorizontalLayout { spacing: 12px; if root.keep-log: Btn { text: "Open folder"; clicked => { root.open-logs(); } } VerticalLayout { alignment: center; Switch { label: "Keep a log"; on: root.keep-log; toggled => { root.keep-log = !root.keep-log; root.settings-changed(); } } } } }
+                    Setting { title: "Look for updates"; detail: root.update-note != "" ? root.update-note : root.update != "" ? "Version " + root.update + " is available, see Home." : "Once a day, on GitHub. Homewire asks before it installs anything.";
+                        HorizontalLayout { spacing: 12px; Btn { text: root.update-busy ? "Looking" : "Look now"; enabled: !root.update-busy; clicked => { root.update-look(); } }
+                            VerticalLayout { alignment: center; Switch { label: "Look for updates"; on: root.look-for-updates; toggled => { root.look-for-updates = !root.look-for-updates; root.settings-changed(); } } } } }
                     Setting { title: "Appearance"; Choice { options: ["Follow system", "Light", "Dark"]; index: Theme.choice; picked(i) => { Theme.choice = i; root.theme-changed(); } } }
                     Setting { title: "Keep pictures still"; detail: "Stops the moving wire and waves in the house picture."; Switch { label: "Keep pictures still"; on: Theme.calm; toggled => { Theme.calm = !Theme.calm; root.theme-changed(); } } }
                 } }

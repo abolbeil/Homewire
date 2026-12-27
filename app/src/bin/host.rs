@@ -54,7 +54,10 @@ fn main() {
     let dir = folder("host");
     let has = |a: &str| args.iter().any(|x| x == a);
     let mut background = has("--background");
-    let mut replace = false;
+    // The previous version may still be closing.
+    let mut replace = has("--updated");
+    homewire_app::update::tidy();
+    system::note_version();
     if has("--full") {
         // Started by the task, which cannot pass anything on.
         let note = std::fs::read_to_string(dir.join(START_NOTE)).unwrap_or_default();
@@ -155,7 +158,10 @@ fn run(background: bool) -> Result<()> {
         });
     }
 
-    ui.set_version(VERSION.into());
+    {
+        let a = app.clone();
+        homewire_app::updates!(HostWindow, &ui, "HomewireHost.exe", move || a.settings.lock().updates);
+    }
     watch_own_link(ui.as_weak(), HostWindow::set_own_link);
     let timer = Timer::default();
     {
@@ -190,6 +196,7 @@ fn fill(ui: &HostWindow, app: &App) {
     ui.set_bandwidth(s.bandwidth as i32);
     ui.set_control(s.control);
     ui.set_clipboard(s.clipboard);
+    ui.set_look_for_updates(s.updates);
     ui.set_autostart(system::autostart());
     ui.set_full_control(system::full_control());
     ui.set_unsupported(!system::SUPPORTED);
@@ -315,6 +322,7 @@ fn connect(ui: &HostWindow, app: &Arc<App>) {
         s.bandwidth = ui.get_bandwidth().max(0) as usize;
         s.control = ui.get_control();
         s.clipboard = ui.get_clipboard();
+        s.updates = ui.get_look_for_updates();
         save(&a.dir, &*s);
     }));
     ui.on_theme_changed(with(|ui, a| {
@@ -462,6 +470,7 @@ fn update(ui: &HostWindow, app: &App) {
     let differs = app.running.lock().as_ref().is_some_and(|r| {
         let mut now = app.settings.lock().clone();
         now.appearance = r.appearance;
+        now.updates = r.updates;
         now != *r
     });
     ui.set_restart_needed(differs);

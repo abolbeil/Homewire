@@ -4,6 +4,7 @@ slint::include_modules!();
 
 pub mod settings;
 pub mod system;
+pub mod update;
 
 use homewire_proto::net::{lan_interfaces, LinkKind};
 use slint::{ModelRc, SharedString, VecModel};

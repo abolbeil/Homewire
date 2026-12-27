@@ -77,6 +77,7 @@ fn main() {
         }
         return;
     }
+    homewire_app::update::tidy();
     if let Err(e) = run() {
         homewire_app::fail(&e);
     }
@@ -125,13 +126,17 @@ fn run() -> Result<()> {
         ui.set_start_fullscreen(s.fullscreen);
         ui.set_start_overlay(s.overlay);
         ui.set_start_clipboard(s.clipboard);
+        ui.set_look_for_updates(s.updates);
         ui.set_keep_log(s.log);
         ui.set_syskeys(s.shortcuts);
         ui.set_switch_key(SWITCHES.iter().position(|k| *k == s.switch).unwrap_or(0) as i32);
     }
     connect(&ui, &app);
     list(&ui, &app);
-    ui.set_version(VERSION.into());
+    {
+        let a = app.clone();
+        homewire_app::updates!(ClientWindow, &ui, "HomewireClient.exe", move || a.settings.lock().updates);
+    }
     watch_own_link(ui.as_weak(), ClientWindow::set_own_link);
     let timer = Timer::default();
     {
@@ -567,6 +572,7 @@ fn connect(ui: &ClientWindow, app: &Arc<App>) {
             s.fullscreen = ui.get_start_fullscreen();
             s.overlay = ui.get_start_overlay();
             s.clipboard = ui.get_start_clipboard();
+            s.updates = ui.get_look_for_updates();
             s.log = ui.get_keep_log();
             let switch = SWITCHES[(ui.get_switch_key().max(0) as usize).min(2)];
             let (keys, key) = (s.shortcuts != ui.get_syskeys(), s.switch != switch);

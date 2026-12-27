@@ -15,6 +15,10 @@ export component HostWindow inherits Window {
 
     in-out property <int> page;
     in property <string> version;
+    // A newer version, if there is one.
+    in property <string> update; in property <bool> update-busy; in property <string> update-note;
+    in-out property <bool> look-for-updates: true;
+    callback update-look(); callback update-install();
     // What is known about the version on both computers, once connected.
     in property <string> versions; in property <bool> versions-differ;
     // off, starting, ready, connected, away, locked, error
@@ -121,6 +125,9 @@ export component HostWindow inherits Window {
                     }
                     if state == "connected": Soft { text: "Video is made by " + root.encoder + ". " + root.versions; font-size: 14px; color: root.versions-differ ? Theme.warn : Theme.soft; }
                     if state == "ready" && root.address != "": Soft { text: "This desktop's address is " + root.address + "."; font-size: 14px; }
+                    if root.update != "": Note { icon: Icons.refresh; tint: root.update-note != "" ? Theme.warn : Theme.act;
+                        text: root.update-busy ? "Downloading version " + root.update + ". Homewire then starts again by itself." : root.update-note != "" ? root.update-note : "Version " + root.update + " is available. Update both computers.";
+                        Btn { look: Look.primary; text: root.update-busy ? "Updating" : "Update now"; enabled: !root.update-busy; clicked => { root.update-install(); } } }
                     Rectangle { vertical-stretch: 1; }
                     HorizontalLayout {
                         spacing: 10px;
@@ -199,6 +206,9 @@ export component HostWindow inherits Window {
                     Setting { title: "Share the clipboard"; detail: "Text you copy on one computer can be pasted on the other. The laptop has to switch it on too."; Switch { label: "Share the clipboard"; on: root.clipboard; toggled => { root.clipboard = !root.clipboard; root.settings-changed(); } } }
                     if !root.unsupported: Setting { title: "Start when I sign in"; detail: "Opens minimised and starts sharing."; Switch { label: "Start when I sign in"; on: root.autostart; toggled => { root.autostart = !root.autostart; root.autostart-changed(); } } }
                     if !root.unsupported: Setting { title: "Control administrator windows"; detail: "Task Manager, installers and similar. Homewire then runs with administrator rights, from a protected copy in Program Files. Windows asks you once."; Switch { label: "Control administrator windows"; on: root.full-control; toggled => { root.full-control = !root.full-control; root.full-control-changed(root.full-control); } } }
+                    Setting { title: "Look for updates"; detail: root.update-note != "" ? root.update-note : root.update != "" ? "Version " + root.update + " is available, see Home." : "Once a day, on GitHub. Homewire asks before it installs anything.";
+                        HorizontalLayout { spacing: 12px; Btn { text: root.update-busy ? "Looking" : "Look now"; enabled: !root.update-busy; clicked => { root.update-look(); } }
+                            VerticalLayout { alignment: center; Switch { label: "Look for updates"; on: root.look-for-updates; toggled => { root.look-for-updates = !root.look-for-updates; root.settings-changed(); } } } } }
                     Setting { title: "Appearance"; Choice { options: ["Follow Windows", "Light", "Dark"]; index: Theme.choice; picked(i) => { Theme.choice = i; root.theme-changed(); } } }
                     Setting { title: "Keep pictures still"; detail: "Stops the moving wire and waves in the house picture."; Switch { label: "Keep pictures still"; on: Theme.calm; toggled => { Theme.calm = !Theme.calm; root.theme-changed(); } } }
                 } }

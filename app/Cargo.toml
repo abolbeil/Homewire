@@ -27,6 +27,8 @@ serde_json.workspace = true
 # Drawn on the CPU: no graphics driver can keep the window from opening.
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
 tokio.workspace = true
+rustls.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 
 [build-dependencies]
 slint-build = "1.19"

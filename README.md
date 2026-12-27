@@ -2,6 +2,8 @@
 
 See and control your Windows desktop from your laptop, anywhere in your home. Everything stays on your own network: no cloud, no account, no relay.
 
+**[Download for Windows](https://github.com/abolbeil/Homewire/releases/latest)** (Homewire-Windows.zip)
+
 ## Start
 
 **On the desktop**
@@ -18,7 +20,13 @@ See and control your Windows desktop from your laptop, anywhere in your home. Ev
 
 From then on: open both, choose **Connect**.
 
-**Updating from an earlier version:** replace the program on both computers. The old and the new version do not understand each other. Your pairing and settings stay, and so does the firewall rule if the file stays in the same place.
+## Updates
+
+Once a day Homewire looks on GitHub for a newer version. When there is one, **Home** shows it, and **Update now** installs it and starts Homewire again. Nothing is installed without your click. Update both computers: the bottom left corner shows each version.
+
+You can switch this off under **Settings > Look for updates**. The question to GitHub is the only thing Homewire ever sends outside your home; your screen, keyboard and mouse never leave it.
+
+Versions before 0.4.0 cannot do this yet. Download the newest [release](https://github.com/abolbeil/Homewire/releases/latest) and replace the program on both computers. Your pairing and settings stay.
 
 ## Who has the keyboard
 
@@ -89,5 +97,9 @@ Daylight is light mode, night is dark mode. The button at the bottom left switch
 * There is no sound, and one laptop connects at a time.
 
 More: [docs/ADVANCED.md](docs/ADVANCED.md) for how it works, security, network tests and building. [docs/TEST_REPORT.md](docs/TEST_REPORT.md) for what was tested and what was not.
+
+Homewire is open source under the [MIT license](LICENSE).
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-light.svg)](https://slint.dev)
 
 The interface is made with [Slint](https://slint.dev) and the typeface Atkinson Hyperlegible Next (SIL Open Font License).

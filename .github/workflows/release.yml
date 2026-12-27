@@ -1,0 +1,39 @@
+# Pushing a tag such as v0.4.0 builds the Windows programs and publishes them
+# as a release. Homewire's update check looks at the newest release.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag must match the version
+        shell: bash
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Build
+        shell: bash
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --release --locked -p homewire-app -p homewire-netlab
+      - name: Test
+        shell: bash
+        run: cargo +stable test --release --locked -p homewire-proto -p homewire-app --lib
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p out/Homewire/tools
+          cp target/release/HomewireHost.exe target/release/HomewireClient.exe out/Homewire/
+          cp target/release/hwnet.exe out/Homewire/tools/
+          cp README.md out/Homewire/Read-me-first.txt
+          cp LICENSE out/Homewire/LICENSE.txt
+          (cd out && 7z a -tzip Homewire-Windows.zip Homewire)
+          gh release create "$GITHUB_REF_NAME" --title "Homewire ${GITHUB_REF_NAME#v}" --generate-notes \
+            out/Homewire-Windows.zip out/Homewire/HomewireHost.exe out/Homewire/HomewireClient.exe

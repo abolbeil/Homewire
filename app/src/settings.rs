@@ -26,13 +26,15 @@ pub struct HostSettings {
     pub bandwidth: usize,
     pub control: bool,
     pub clipboard: bool,
+    /// Look for a newer version once a day.
+    pub updates: bool,
 }
 pub const HEIGHTS: [u32; 4] = [720, 1080, 1440, 2160];
 pub const MBITS: [u32; 3] = [10, 30, 60];
 
 impl Default for HostSettings {
     fn default() -> Self {
-        Self { appearance: Appearance::default(), monitor: 0, resolution: 1, bandwidth: 1, control: true, clipboard: false }
+        Self { appearance: Appearance::default(), monitor: 0, resolution: 1, bandwidth: 1, control: true, clipboard: false, updates: true }
     }
 }
 
@@ -47,6 +49,8 @@ pub struct ClientSettings {
     /// Alt+Tab, the Windows key and similar go to the desktop.
     pub shortcuts: bool,
     pub switch: SwitchKey,
+    /// Look for a newer version once a day.
+    pub updates: bool,
     pub desktops: Vec<SavedDesktop>,
 }
 
@@ -58,6 +62,7 @@ impl Default for ClientSettings {
             overlay: false,
             clipboard: false,
             log: false,
+            updates: true,
             shortcuts: true,
             switch: SwitchKey::default(),
             desktops: Vec::new(),

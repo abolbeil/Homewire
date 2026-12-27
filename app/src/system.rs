@@ -72,6 +72,7 @@ mod imp {
     pub fn newer_than_installed() -> bool {
         false
     }
+    pub fn note_version() {}
     pub fn install_full_control(_: &str) -> Result<()> {
         Ok(())
     }
@@ -348,6 +349,13 @@ mod imp {
     /// This is the installed copy, and it has its rights.
     pub fn has_full_control() -> bool {
         elevated() && matches!((installed_exe(), std::env::current_exe()), (Ok(a), Ok(b)) if a == b)
+    }
+
+    /// Keeps the installed copy's version right after it updated itself.
+    pub fn note_version() {
+        if has_full_control() {
+            let _ = install_dir().map(|d| std::fs::write(d.join(VERSION_FILE), env!("CARGO_PKG_VERSION")));
+        }
     }
 
     pub fn newer_than_installed() -> bool {
