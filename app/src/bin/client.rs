@@ -14,7 +14,7 @@ use homewire_app::settings::{load, save, Appearance, ClientSettings, SavedDeskto
 use homewire_app::{characters, computer_name, delay_words, duration_words, folder, link, loopback, model, quality_words, system, watch_own_link, when_words, ClientWindow, Desktop, Link, Nearby, Theme};
 use homewire_client::router::SwitchKey;
 use homewire_client::viewer::{self, Control, Report, Viewer};
-use homewire_proto::discover::{ask, search};
+use homewire_proto::discover::{ask, ask_version, search, VERSION};
 use homewire_proto::identity::{Fingerprint, Identity, TrustStore};
 use homewire_proto::net::{LinkKind, Mac};
 use homewire_proto::telemetry::unix_ms;
@@ -131,6 +131,7 @@ fn run() -> Result<()> {
     }
     connect(&ui, &app);
     list(&ui, &app);
+    ui.set_version(VERSION.into());
     watch_own_link(ui.as_weak(), ClientWindow::set_own_link);
     let timer = Timer::default();
     {
@@ -475,6 +476,18 @@ fn update(ui: &ClientWindow, app: &Arc<App>) {
     if up && !r.saved {
         r.saved = true;
         let ip = x.host_addr.parse::<SocketAddr>().map(|a| a.ip().to_string()).unwrap_or_default();
+        if let Ok(ip) = ip.parse::<IpAddr>() {
+            ui.set_versions("".into());
+            ui.set_versions_differ(false);
+            let w = ui.as_weak();
+            app.rt.spawn(async move {
+                let v = ask_version(ip, DEFAULT_FIND_PORT, Duration::from_secs(3)).await;
+                let _ = w.upgrade_in_event_loop(move |ui| {
+                    ui.set_versions_differ(v.as_deref() != Some(VERSION));
+                    ui.set_versions(both_versions(v.as_deref()).into());
+                });
+            });
+        }
         remember(app, &r.fingerprint, &ip, Some(&rep.macs));
     }
 }
@@ -643,6 +656,7 @@ fn swap(app: &App, t: JoinHandle<()>) {
 fn look(app: &Arc<App>, w: Weak<ClientWindow>) {
     let t = app.rt.spawn(async move {
         let mut shown: Option<(Vec<(String, String)>, String)> = None;
+        let mut versions: std::collections::HashMap<IpAddr, Option<String>> = Default::default();
         loop {
             let mut now: Vec<(String, String)> = Vec::new();
             let mut busy = String::new();
@@ -653,19 +667,34 @@ fn look(app: &Arc<App>, w: Weak<ClientWindow>) {
                 // A desktop with cable and Wi-Fi answers twice; once is enough.
                 if let Some((_, n)) = f.pairing.filter(|(_, n)| !now.iter().any(|(m, _)| m == n)) {
                     now.push((homewire_proto::compare::clean_name(&n), f.ip.to_string()));
+                    if let std::collections::hash_map::Entry::Vacant(e) = versions.entry(f.ip) {
+                        e.insert(ask_version(f.ip, DEFAULT_FIND_PORT, Duration::from_millis(700)).await);
+                    }
                 }
             }
             let new = Some((now.clone(), busy.clone()));
             if new != shown {
                 shown = new;
+                let versions = versions.clone();
                 let _ = w.upgrade_in_event_loop(move |ui| {
                     ui.set_not_waiting(busy.into());
-                    ui.set_nearby(model(now.into_iter().map(|(n, a)| Nearby { name: n.into(), address: a.into() }).collect()));
+                    ui.set_nearby(model(now.into_iter().map(|(n, a)| {
+                        let v = a.parse().ok().and_then(|ip: IpAddr| versions.get(&ip).cloned().flatten());
+                        Nearby { name: n.into(), version: v.unwrap_or_default().into(), address: a.into() }
+                    }).collect()));
                 });
             }
         }
     });
     swap(app, t);
+}
+
+fn both_versions(desktop: Option<&str>) -> String {
+    match desktop {
+        Some(v) if v == VERSION => format!("Both computers run Homewire {v}."),
+        Some(v) => format!("This laptop runs Homewire {VERSION}, the desktop {v}. Use the same version on both."),
+        None => format!("This laptop runs Homewire {VERSION}, the desktop probably an older version."),
+    }
 }
 
 /// What stands between this laptop and the desktop, as far as it can be told.
@@ -678,7 +707,10 @@ async fn why_not(ip: IpAddr, e: &anyhow::Error) -> String {
         Some(f) if f.pairing.is_none() => format!(
             "Homewire runs at {ip} and can be reached, but it is not waiting for a laptop. On the desktop, choose Pair a laptop, leave that window open, and try again."
         ),
-        Some(_) => format!("The desktop can be reached, but pairing failed: {e:#}. Check that both computers have the same version of Homewire."),
+        Some(_) => {
+            let v = ask_version(ip, DEFAULT_FIND_PORT, Duration::from_secs(1)).await;
+            format!("The desktop can be reached, but pairing failed: {e:#}. {}", both_versions(v.as_deref()))
+        }
         None => format!(
             "Nothing answers at {ip}. On the desktop: is Homewire open, is this address right, and does Check show the firewall as fine? Security software there, such as ESET, can block it too."
         ),

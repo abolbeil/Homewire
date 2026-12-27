@@ -139,12 +139,7 @@ impl Host {
         let trust = TrustStore::new(&cfg.dir);
         let events = Events::new(None, cfg.echo);
         let offer = cfg.offer.clone().unwrap_or_else(|| {
-            Arc::new(Offer {
-                fingerprint: id.fingerprint(),
-                name: cfg.name.clone(),
-                sharing: 0.into(),
-                pairing: 0.into(),
-            })
+            Arc::new(Offer::new(id.fingerprint(), cfg.name.clone()))
         });
         // An offer from outside comes with its own responder.
         let responder = (cfg.offer.is_none() && !cfg.allow_loopback)

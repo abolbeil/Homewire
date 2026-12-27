@@ -14,6 +14,9 @@ export component HostWindow inherits Window {
     default-font-family: Theme.font;
 
     in-out property <int> page;
+    in property <string> version;
+    // What is known about the version on both computers, once connected.
+    in property <string> versions; in property <bool> versions-differ;
     // off, starting, ready, connected, away, locked, error
     in property <string> state: "off";
     in property <string> message;
@@ -65,6 +68,7 @@ export component HostWindow inherits Window {
                 Tab { icon: Icons.gear; text: "Settings"; current: root.page == 3; clicked => { root.page = 3; } }
                 Rectangle { vertical-stretch: 1; }
                 ThemeButton { changed => { root.theme-changed(); } }
+                Soft { text: "Version " + root.version; font-size: 12px; horizontal-alignment: center; wrap: no-wrap; }
             }
         }
         Rectangle {
@@ -115,7 +119,7 @@ export component HostWindow inherits Window {
                         Fact { name: "Traffic"; value: root.traffic; }
                         Fact { name: "Quality"; value: root.quality; }
                     }
-                    if state == "connected": Soft { text: "Video is made by " + root.encoder + "."; font-size: 14px; }
+                    if state == "connected": Soft { text: "Video is made by " + root.encoder + ". " + root.versions; font-size: 14px; color: root.versions-differ ? Theme.warn : Theme.soft; }
                     if state == "ready" && root.address != "": Soft { text: "This desktop's address is " + root.address + "."; font-size: 14px; }
                     Rectangle { vertical-stretch: 1; }
                     HorizontalLayout {

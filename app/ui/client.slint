@@ -3,7 +3,7 @@ import { Theme, Icons } from "theme.slint";
 import { Txt, Soft, Title, Head, Icon, Btn, Look, Switch, Choice, Setting, Fact, Tab, ThemeButton, House, Wire, Link, Note, Digits, Sheet } from "parts.slint";
 
 export struct Desktop { name: string, id: string, address: string, when: string, wakes: bool }
-export struct Nearby { name: string, address: string }
+export struct Nearby { version: string, name: string, address: string }
 
 component KeyRow inherits Rectangle {
     in property <string> key; in property <string> what;
@@ -45,6 +45,9 @@ export component ClientWindow inherits Window {
     default-font-family: Theme.font;
 
     in-out property <int> page;
+    in property <string> version;
+    // What is known about the version on both computers, once connected.
+    in property <string> versions; in property <bool> versions-differ;
     // idle, waking, connecting, connected, reconnecting, refused
     in property <string> state: "idle";
     in property <string> message;
@@ -96,6 +99,7 @@ export component ClientWindow inherits Window {
                 Tab { icon: Icons.gear; text: "Settings"; current: root.page == 3; clicked => { root.page = 3; } }
                 Rectangle { vertical-stretch: 1; }
                 ThemeButton { changed => { root.theme-changed(); } }
+                Soft { text: "Version " + root.version; font-size: 12px; horizontal-alignment: center; wrap: no-wrap; }
             }
         }
         Rectangle {
@@ -188,6 +192,7 @@ export component ClientWindow inherits Window {
                         Btn { icon: Icons.refresh; text: "Refresh"; clicked => { root.control("refresh"); } }
                     }
                     if root.drops != "" && (state == "connected" || state == "reconnecting"): Soft { text: root.drops; font-size: 14px; }
+                    if state == "connected" && root.versions != "": Soft { text: root.versions; font-size: 14px; color: root.versions-differ ? Theme.warn : Theme.soft; }
                     if state != "idle" || root.desktops.length == 0: Rectangle { vertical-stretch: 1; }
                 }
             }
@@ -267,7 +272,7 @@ export component ClientWindow inherits Window {
             Title { text: "Add a desktop"; }
             Soft { text: "On the desktop, open Homewire and choose Pair a laptop. It then appears here."; font-size: 16px; }
             if root.nearby.length == 0: Note { icon: Icons.search; tint: Theme.act; text: root.not-waiting == "" ? "Searching your network." : "Homewire runs at " + root.not-waiting + ". Choose Pair a laptop there."; }
-            for n in root.nearby: Setting { title: n.name; detail: n.address; Btn { look: Look.primary; text: root.adding == "busy" ? "Asking" : "Pair"; enabled: root.adding == "search"; clicked => { root.add-pick(n.address); } } }
+            for n in root.nearby: Setting { title: n.name; detail: n.address + (n.version == "" ? "" : n.version == root.version ? ", same version" : ", version " + n.version + ", this laptop has " + root.version); Btn { look: Look.primary; text: root.adding == "busy" ? "Asking" : "Pair"; enabled: root.adding == "search"; clicked => { root.add-pick(n.address); } } }
             HorizontalLayout { spacing: 10px;
                 VerticalLayout { alignment: center; Txt { text: "Or type its address"; } }
                 Rectangle { horizontal-stretch: 1; height: 40px; border-radius: 9px; background: Theme.field; border-width: addr.has-focus ? 2px : 1px; border-color: addr.has-focus ? Theme.act : Theme.line;

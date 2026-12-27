@@ -4,12 +4,14 @@
 //! fingerprint can recognise. Its name is told only while it is pairing.
 //! Answers are hints: the TLS handshake decides who is trusted.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU16, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::net::UdpSocket;
 use tokio::task::JoinSet;
@@ -40,6 +42,25 @@ struct Answer {
     pairing: Option<(u16, String)>,
 }
 
+/// The version of Homewire this program belongs to.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const MAGIC_VERSION: [u8; 8] = *b"HOMEWIRV";
+
+/// Tells one's version and asks for the other's. Only for showing it: anybody
+/// could claim anything here. Versions before 0.3.2 do not answer.
+#[derive(Serialize, Deserialize)]
+struct VersionNote {
+    magic: [u8; 8],
+    nonce: [u8; 16],
+    version: String,
+    pad: Vec<u8>,
+}
+
+fn plausible_version(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 16 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+}
+
 fn tag(fp: &Fingerprint, nonce: &[u8; 16]) -> [u8; 16] {
     let mut b = fp.0.to_vec();
     b.extend_from_slice(nonce);
@@ -54,6 +75,14 @@ pub struct Offer {
     pub name: String,
     pub sharing: AtomicU16,
     pub pairing: AtomicU16,
+    /// Versions that laptops told about themselves.
+    pub laptops: Mutex<HashMap<IpAddr, String>>,
+}
+
+impl Offer {
+    pub fn new(fingerprint: Fingerprint, name: String) -> Self {
+        Self { fingerprint, name, sharing: 0.into(), pairing: 0.into(), laptops: Mutex::default() }
+    }
 }
 
 /// Answers questions until dropped.
@@ -142,9 +171,25 @@ async fn serve(s: UdpSocket, o: &Offer) {
         if !is_lan(from.ip()) {
             continue;
         }
-        let Ok(q) = decode::<Ask>(&b[..n]) else { continue };
         let pair = o.pairing.load(Relaxed);
         let port = o.sharing.load(Relaxed);
+        if let Ok(q) = decode::<VersionNote>(&b[..n]) {
+            if q.magic == MAGIC_VERSION && plausible_version(&q.version) && (pair != 0 || port != 0) {
+                {
+                    let mut l = o.laptops.lock();
+                    if l.len() >= 32 {
+                        l.clear();
+                    }
+                    l.insert(from.ip(), q.version);
+                }
+                let a = encode(&VersionNote { magic: MAGIC_VERSION, nonce: q.nonce, version: VERSION.into(), pad: vec![] });
+                if a.len() <= n {
+                    let _ = s.send_to(&a, from).await;
+                }
+            }
+            continue;
+        }
+        let Ok(q) = decode::<Ask>(&b[..n]) else { continue };
         if q.magic != MAGIC || (pair == 0 && port == 0) {
             continue;
         }
@@ -187,6 +232,31 @@ pub async fn ask(ip: IpAddr, port: u16, wait: Duration) -> Option<Found> {
             if let (true, Ok(a)) = (from.ip() == ip, decode::<Answer>(&b[..n])) {
                 if a.magic == MAGIC {
                     return Some(Found { ip, known: None, port: a.port, pairing: a.pairing });
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    None
+}
+
+/// The version of the desktop at `ip`; `None` when it does not say.
+pub async fn ask_version(ip: IpAddr, port: u16, wait: Duration) -> Option<String> {
+    if !is_lan(ip) || !ip.is_ipv4() {
+        return None;
+    }
+    let nonce: [u8; 16] = random();
+    let q = encode(&VersionNote { magic: MAGIC_VERSION, nonce, version: VERSION.into(), pad: vec![0; 64] });
+    let s = open_socket(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0)).ok()?;
+    let end = Instant::now() + wait;
+    let mut b = [0u8; 512];
+    while Instant::now() < end {
+        let _ = s.send_to(&q, SocketAddr::new(ip, port)).await;
+        let next = end.min(Instant::now() + Duration::from_millis(250));
+        if let Ok(Ok((n, from))) = timeout_at(next, s.recv_from(&mut b)).await {
+            if let (true, Ok(a)) = (from.ip() == ip, decode::<VersionNote>(&b[..n])) {
+                if a.magic == MAGIC_VERSION && a.nonce == nonce && plausible_version(&a.version) {
+                    return Some(a.version);
                 }
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -250,7 +320,7 @@ mod tests {
     #[tokio::test]
     async fn finds_a_known_desktop_and_hides_its_name_unless_pairing() {
         let fp = Fingerprint([5; 32]);
-        let offer = Arc::new(Offer { fingerprint: fp, name: "Desk".into(), sharing: 0.into(), pairing: 0.into() });
+        let offer = Arc::new(Offer::new(fp, "Desk".into()));
         let port = 40_000 + (std::process::id() % 9000) as u16;
         let _r = Responder::start(port, true, offer.clone());
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -260,6 +330,12 @@ mod tests {
         let f = look(vec![Fingerprint([1; 32]), fp]).await;
         assert!(f.iter().any(|f| f.known == Some(1) && f.port == 47990 && f.pairing.is_none()), "{f:?}");
         assert!(look(vec![]).await.iter().all(|f| f.known.is_none()));
+        let v = || ask_version("127.0.0.1".parse().unwrap(), port, Duration::from_millis(400));
+        assert_eq!(v().await.as_deref(), Some(VERSION));
+        assert_eq!(offer.laptops.lock().values().next().map(String::as_str), Some(VERSION));
+        offer.sharing.store(0, Relaxed);
+        assert_eq!(v().await, None, "silent while it offers nothing");
+        offer.sharing.store(47990, Relaxed);
         offer.pairing.store(47991, Relaxed);
         assert!(look(vec![]).await.iter().any(|f| f.pairing == Some((47991, "Desk".into()))));
         let one = |ip: &str| ask(ip.parse().unwrap(), port, Duration::from_millis(400));

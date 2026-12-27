@@ -14,7 +14,7 @@ use homewire_host::abr::Limits;
 use homewire_host::pair::{compare, CompareEvent};
 use homewire_host::platform::Platform;
 use homewire_host::server::{Host, HostConfig};
-use homewire_proto::discover::{Offer, Responder};
+use homewire_proto::discover::{VERSION, Offer, Responder};
 use homewire_proto::identity::{Identity, TrustStore};
 use homewire_proto::net::{lan_interfaces, LinkKind};
 use homewire_proto::telemetry::unix_ms;
@@ -120,12 +120,7 @@ fn run(background: bool) -> Result<()> {
     let dir = folder("host");
     let (id, _) = Identity::load_or_create(&dir, "homewire host")?;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(3).enable_all().build()?;
-    let offer = Arc::new(Offer {
-        fingerprint: id.fingerprint(),
-        name: computer_name(),
-        sharing: 0.into(),
-        pairing: 0.into(),
-    });
+    let offer = Arc::new(Offer::new(id.fingerprint(), computer_name()));
     let _responder = {
         let _in = rt.enter();
         Responder::start(DEFAULT_FIND_PORT, loopback(), offer.clone())
@@ -160,6 +155,7 @@ fn run(background: bool) -> Result<()> {
         });
     }
 
+    ui.set_version(VERSION.into());
     watch_own_link(ui.as_weak(), HostWindow::set_own_link);
     let timer = Timer::default();
     {
@@ -438,6 +434,14 @@ fn update(ui: &HostWindow, app: &App) {
             } else if let Some(p) = h.peer() {
                 state = "connected";
                 let t = &p.telemetry;
+                let ip = p.address.parse::<SocketAddr>().map(|a| a.ip()).or_else(|_| p.address.parse::<std::net::IpAddr>());
+                let version = ip.ok().and_then(|ip| app.offer.laptops.lock().get(&ip).cloned());
+                ui.set_versions_differ(version.as_deref().is_some_and(|v| v != VERSION));
+                ui.set_versions(match version {
+                    Some(v) if v == VERSION => format!("Both computers run Homewire {v}."),
+                    Some(v) => format!("This desktop runs Homewire {VERSION}, the laptop {v}. Use the same version on both."),
+                    None => format!("This desktop runs Homewire {VERSION}."),
+                }.into());
                 ui.set_laptop(p.name.into());
                 ui.set_desk_link(link(t.link.kind));
                 ui.set_lap_link(if p.wifi { Link::Wifi } else { Link::Cable });
@@ -604,10 +608,21 @@ fn publish(app: &App, w: &Weak<HostWindow>, v: Vec<Check>, done: bool) {
 }
 
 /// Network and firewall only; harmless to run at any time.
+fn first_checks() -> Vec<Check> {
+    let a = address();
+    let mut v = vec![if a.is_empty() {
+        check("Not on a home network", format!("Connect this computer by cable or Wi-Fi. It runs Homewire {VERSION}."), 3, "")
+    } else {
+        check(&format!("This desktop's address is {a}"), format!("Type it on the laptop if the laptop finds nothing. This computer runs Homewire {VERSION}; the laptop should run the same."), 1, "")
+    }];
+    v.extend(network_checks());
+    v
+}
+
 fn quick_checks(app: &Arc<App>, w: Weak<HostWindow>) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let mut v = network_checks();
+        let mut v = first_checks();
         // Keep what is known about the graphics card.
         let old = app.checks.lock().iter().find(|c| c.title.contains("video")).cloned();
         v.push(old.unwrap_or_else(|| check("Making the video", "Not tested yet. Choose Check now.", 0, "")));
@@ -619,7 +634,7 @@ fn full_checks(ui: &HostWindow, app: &Arc<App>) {
     ui.set_checking(true);
     let (app, w) = (app.clone(), ui.as_weak());
     std::thread::spawn(move || {
-        let mut v = network_checks();
+        let mut v = first_checks();
         let live = match &*app.sharing.lock() {
             Sharing::On(h) => h.peer().map(|p| p.telemetry.encoder),
             _ => None,
