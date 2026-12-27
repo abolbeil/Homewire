@@ -69,6 +69,8 @@ export component ClientWindow inherits Window {
     // none, search, busy, show, answered, done, error
     in-out property <string> adding: "none";
     in property <[Nearby]> nearby;
+    // The address of a desktop that runs but does not wait for a laptop.
+    in property <string> not-waiting;
     in property <string> pair-name;
     in property <[string]> digits;
     in property <string> pair-error;
@@ -264,7 +266,7 @@ export component ClientWindow inherits Window {
         if root.adding == "search" || root.adding == "busy": VerticalLayout { spacing: 18px;
             Title { text: "Add a desktop"; }
             Soft { text: "On the desktop, open Homewire and choose Pair a laptop. It then appears here."; font-size: 16px; }
-            if root.nearby.length == 0: Note { icon: Icons.search; tint: Theme.act; text: "Searching your network."; }
+            if root.nearby.length == 0: Note { icon: Icons.search; tint: Theme.act; text: root.not-waiting == "" ? "Searching your network." : "Homewire runs at " + root.not-waiting + ". Choose Pair a laptop there."; }
             for n in root.nearby: Setting { title: n.name; detail: n.address; Btn { look: Look.primary; text: root.adding == "busy" ? "Asking" : "Pair"; enabled: root.adding == "search"; clicked => { root.add-pick(n.address); } } }
             HorizontalLayout { spacing: 10px;
                 VerticalLayout { alignment: center; Txt { text: "Or type its address"; } }

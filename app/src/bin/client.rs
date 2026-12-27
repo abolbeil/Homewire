@@ -14,7 +14,7 @@ use homewire_app::settings::{load, save, Appearance, ClientSettings, SavedDeskto
 use homewire_app::{characters, computer_name, delay_words, duration_words, folder, link, loopback, model, quality_words, system, watch_own_link, when_words, ClientWindow, Desktop, Link, Nearby, Theme};
 use homewire_client::router::SwitchKey;
 use homewire_client::viewer::{self, Control, Report, Viewer};
-use homewire_proto::discover::search;
+use homewire_proto::discover::{ask, search};
 use homewire_proto::identity::{Fingerprint, Identity, TrustStore};
 use homewire_proto::net::{LinkKind, Mac};
 use homewire_proto::telemetry::unix_ms;
@@ -642,24 +642,47 @@ fn swap(app: &App, t: JoinHandle<()>) {
 /// Lists desktops that are waiting to be paired, until something is chosen.
 fn look(app: &Arc<App>, w: Weak<ClientWindow>) {
     let t = app.rt.spawn(async move {
-        let mut shown: Vec<(String, String)> = Vec::new();
+        let mut shown: Option<(Vec<(String, String)>, String)> = None;
         loop {
             let mut now: Vec<(String, String)> = Vec::new();
+            let mut busy = String::new();
             for f in search(DEFAULT_FIND_PORT, &[], loopback(), Duration::from_millis(900)).await {
+                if f.pairing.is_none() {
+                    busy = f.ip.to_string();
+                }
                 // A desktop with cable and Wi-Fi answers twice; once is enough.
                 if let Some((_, n)) = f.pairing.filter(|(_, n)| !now.iter().any(|(m, _)| m == n)) {
                     now.push((homewire_proto::compare::clean_name(&n), f.ip.to_string()));
                 }
             }
-            if now != shown {
-                shown.clone_from(&now);
+            let new = Some((now.clone(), busy.clone()));
+            if new != shown {
+                shown = new;
                 let _ = w.upgrade_in_event_loop(move |ui| {
+                    ui.set_not_waiting(busy.into());
                     ui.set_nearby(model(now.into_iter().map(|(n, a)| Nearby { name: n.into(), address: a.into() }).collect()));
                 });
             }
         }
     });
     swap(app, t);
+}
+
+/// What stands between this laptop and the desktop, as far as it can be told.
+async fn why_not(ip: IpAddr, e: &anyhow::Error) -> String {
+    eprintln!("pairing with {ip}: {e:#}");
+    if !homewire_proto::net::is_lan(ip) {
+        return format!("{ip} is not an address on a home network. The desktop shows its address under Check.");
+    }
+    match ask(ip, DEFAULT_FIND_PORT, Duration::from_secs(2)).await {
+        Some(f) if f.pairing.is_none() => format!(
+            "Homewire runs at {ip} and can be reached, but it is not waiting for a laptop. On the desktop, choose Pair a laptop, leave that window open, and try again."
+        ),
+        Some(_) => format!("The desktop can be reached, but pairing failed: {e:#}. Check that both computers have the same version of Homewire."),
+        None => format!(
+            "Nothing answers at {ip}. On the desktop: is Homewire open, is this address right, and does Check show the firewall as fine? Security software there, such as ESET, can block it too."
+        ),
+    }
 }
 
 fn pair(app: &Arc<App>, w: Weak<ClientWindow>, address: String) {
@@ -697,7 +720,7 @@ fn pair(app: &Arc<App>, w: Weak<ClientWindow>, address: String) {
             Err(e) => fail(if format!("{e:#}").contains("cancelled") {
                 "The desktop cancelled. Nothing was changed.".into()
             } else {
-                "The desktop did not answer. Check that it shows Pair a laptop and that its firewall lets Homewire in: on the desktop, open Check.".into()
+                why_not(ip, &e).await
             }),
         }
     });

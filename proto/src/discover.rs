@@ -169,6 +169,32 @@ pub struct Found {
     pub pairing: Option<(u16, String)>,
 }
 
+/// Asks one address whether Homewire runs there. `None` means silence: wrong
+/// address, blocked, or Homewire is closed.
+pub async fn ask(ip: IpAddr, port: u16, wait: Duration) -> Option<Found> {
+    if !is_lan(ip) || !ip.is_ipv4() {
+        return None;
+    }
+    let nonce: [u8; 16] = random();
+    let q = encode(&Ask { magic: MAGIC, nonce, pad: vec![0; 200] });
+    let s = open_socket(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0)).ok()?;
+    let end = Instant::now() + wait;
+    let mut b = [0u8; 512];
+    while Instant::now() < end {
+        let _ = s.send_to(&q, SocketAddr::new(ip, port)).await;
+        let next = end.min(Instant::now() + Duration::from_millis(250));
+        if let Ok(Ok((n, from))) = timeout_at(next, s.recv_from(&mut b)).await {
+            if let (true, Ok(a)) = (from.ip() == ip, decode::<Answer>(&b[..n])) {
+                if a.magic == MAGIC {
+                    return Some(Found { ip, known: None, port: a.port, pairing: a.pairing });
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    None
+}
+
 /// Asks on every LAN interface and collects answers for `wait`.
 pub async fn search(port: u16, known: &[Fingerprint], loopback: bool, wait: Duration) -> Vec<Found> {
     let nonce: [u8; 16] = random();
@@ -236,5 +262,10 @@ mod tests {
         assert!(look(vec![]).await.iter().all(|f| f.known.is_none()));
         offer.pairing.store(47991, Relaxed);
         assert!(look(vec![]).await.iter().any(|f| f.pairing == Some((47991, "Desk".into()))));
+        let one = |ip: &str| ask(ip.parse().unwrap(), port, Duration::from_millis(400));
+        assert!(one("127.0.0.1").await.is_some_and(|f| f.pairing.is_some()));
+        offer.pairing.store(0, Relaxed);
+        assert!(one("127.0.0.1").await.is_some_and(|f| f.pairing.is_none() && f.port == 47990));
+        assert!(one("8.8.8.8").await.is_none());
     }
 }
