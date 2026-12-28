@@ -20,6 +20,10 @@ See and control your Windows desktop from your laptop, anywhere in your home. Ev
 
 From then on: open both, choose **Connect**.
 
+## Is the desktop on?
+
+A **green light** beside a desktop means Homewire runs there and you can connect. A hollow one means it does not answer: the desktop is off, asleep, or Homewire is closed. The light follows within about ten seconds.
+
 ## Updates
 
 Once a day Homewire looks on GitHub for a newer version. When there is one, **Home** shows it, and **Update now** installs it and starts Homewire again. Nothing is installed without your click. Update both computers: the bottom left corner shows each version.
@@ -43,6 +47,14 @@ Versions before 0.4.0 cannot do this yet. Download the newest [release](https://
 * In **Settings** you can use the right Ctrl key or Scroll Lock instead of `Ctrl+Alt+Enter`.
 * `Ctrl+Alt+Del` always opens on the laptop. Windows gives it to no program. `Windows+L` may also lock the laptop.
 
+**`Ctrl+Alt+Del` pressed by mistake?** Press `Esc` to leave that screen. Homewire then reminds you of `Ctrl+Alt+End`.
+
+## Games
+
+Homewire captures the mouse by itself as soon as a game hides the pointer, and lets go when the game shows it again, for example in a menu. If a game keeps its pointer visible and the view still jumps, choose **Capture mouse** or press `Ctrl+Alt+Shift+M`. You can switch the automatic part off under **Settings > Capture the mouse in games**.
+
+**Show speed in the picture**, also in Settings or with `Ctrl+Alt+Shift+S`, shows one small line such as `60 fps  8 ms  Wi-Fi`. It is the quick way to compare Wi-Fi with a cable: fewer milliseconds are better.
+
 **Caps Lock and Num Lock** follow the laptop: what its lights show is what counts on remote Windows. A short sign shows each change.
 
 ## Task Manager and other administrator windows
@@ -58,9 +70,9 @@ The laptop tells you when this happens and which program is the reason. Anyone w
 
 1. The desktop needs a network cable. In its **Check** page, choose **Set up** beside waking and confirm the Windows question. This lets the network card wake the desktop. It also switches off Windows' fast startup, which gets in the way.
 2. If it still does not wake after a shutdown, switch on "Wake on LAN" or "Power on by PCI-E" in the desktop's BIOS. The name differs by maker.
-3. Connect once from the laptop, so it learns the desktop's network card.
+3. Pair the laptop, or open Homewire on both computers for a moment if they are paired already. The laptop then learns the desktop's network card.
 
-From then on the laptop shows **Wake** beside the desktop. It shows three steps:
+From then on the laptop shows **Wake** beside the desktop, also while it says **Reconnecting** because the desktop went off. It shows three steps:
 
 1. **Wake-up signal sent.** Network cards never answer this signal, so this alone proves nothing.
 2. **The desktop is on.** Windows there answers. If its firewall stays silent, this step is skipped.

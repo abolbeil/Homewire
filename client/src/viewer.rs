@@ -37,6 +37,8 @@ pub enum Control {
     ToggleSystemKeys,
     SwitchControl,
     SetSwitchKey(SwitchKey),
+    Speed(bool),
+    AutoMouse(bool),
     TaskManager,
     Quit,
 }
@@ -60,6 +62,10 @@ pub struct Viewer {
     pub name: String,
     pub fullscreen: bool,
     pub overlay: bool,
+    /// The small line with frame rate and delay.
+    pub speed: bool,
+    /// Capture the mouse whenever a game does.
+    pub auto_mouse: bool,
     pub clipboard: bool,
     /// Windows shortcuts go to the desktop.
     pub shortcuts: bool,
@@ -130,7 +136,7 @@ pub fn run(v: Viewer) -> Result<()> {
         }
         rt.block_on(net)??;
     } else {
-        let o = ViewOptions { fullscreen: v.fullscreen, hud: v.overlay, title: "Homewire".into(), shortcuts: v.shortcuts };
+        let o = ViewOptions { fullscreen: v.fullscreen, hud: v.overlay, speed: v.speed, auto_mouse: v.auto_mouse, title: "Homewire".into(), shortcuts: v.shortcuts };
         let shown = view::run(s.clone(), cmd.clone(), o);
         let _ = cmd.send(Command::Quit(false));
         let r = rt.block_on(async { tokio::time::timeout(Duration::from_secs(3), net).await });
@@ -163,6 +169,14 @@ fn listen(s: Arc<Shared>, cmd: tokio::sync::mpsc::UnboundedSender<Command>) {
                 }
                 Control::ToggleOverlay => {
                     s.wake(Wake::Do(ViewCommand::Overlay));
+                    continue;
+                }
+                Control::Speed(on) => {
+                    s.wake(Wake::Do(ViewCommand::Speed(on)));
+                    continue;
+                }
+                Control::AutoMouse(on) => {
+                    s.wake(Wake::Do(ViewCommand::AutoMouse(on)));
                     continue;
                 }
                 Control::ToggleMouse => {

@@ -82,6 +82,7 @@ The others, all with **Ctrl+Alt+Shift**:
 |---|---|
 | **Q** | Panic: disconnect and quit at once |
 | H | Diagnostics overlay on/off |
+| S | Small line with frame rate, delay and kind of link |
 | M | Capture the mouse (relative motion, for games and 3D tools) |
 | F | Full screen |
 | C | Clipboard sharing on/off (the host must run with `--clipboard`) |

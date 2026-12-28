@@ -1,6 +1,7 @@
 //! Homewire client: receives, decodes and shows the host's desktop on the CPU
 //! and sends input back.
 
+pub mod capture;
 pub mod decode;
 pub mod hud;
 pub mod keys;

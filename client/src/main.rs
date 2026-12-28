@@ -62,6 +62,12 @@ struct Connect {
     /// Start with the diagnostics overlay hidden
     #[arg(long)]
     no_hud: bool,
+    /// Show a small line with frame rate and delay
+    #[arg(long)]
+    speed: bool,
+    /// Never capture the mouse unless asked, even when a game does
+    #[arg(long)]
+    no_auto_mouse: bool,
     /// Share the clipboard (the host must allow it too)
     #[arg(long)]
     clipboard: bool,
@@ -154,6 +160,8 @@ fn connect(dir: &std::path::Path, trust: &TrustStore, c: Connect) -> Result<()> 
         name: computer_name(),
         fullscreen: c.fullscreen,
         overlay: !c.no_hud,
+        speed: c.speed,
+        auto_mouse: !c.no_auto_mouse,
         clipboard: c.clipboard,
         shortcuts: !c.keep_shortcuts,
         switch: Default::default(),

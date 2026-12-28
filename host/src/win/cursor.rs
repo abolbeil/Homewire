@@ -43,7 +43,7 @@ impl CursorSource for SystemCursor {
         let (x, y) = (ci.ptScreenPos.x - r.x, ci.ptScreenPos.y - r.y);
         let inside = x >= 0 && y >= 0 && x < r.w && y < r.h;
         let n = |v: i32, len: i32| (i64::from(v.clamp(0, len - 1)) * 65535 / i64::from(len - 1)) as u16;
-        let pos = (n(x, r.w), n(y, r.h), inside && ci.flags.0 & CURSOR_SHOWING.0 != 0);
+        let pos = (n(x, r.w), n(y, r.h), inside && ci.flags.0 & CURSOR_SHOWING.0 != 0 && !ci.hCursor.is_invalid());
         if self.pos != Some(pos) {
             self.pos = Some(pos);
             out.pos = Some(pos);

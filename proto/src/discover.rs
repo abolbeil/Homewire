@@ -18,7 +18,8 @@ use tokio::task::JoinSet;
 use tokio::time::{interval, timeout_at, Instant};
 
 use crate::identity::{ct_eq, random, Fingerprint};
-use crate::net::{is_lan, lan_interfaces, udp_socket};
+use crate::net::{is_lan, lan_interfaces, udp_socket, Mac};
+use crate::wake::own_macs;
 use crate::wire::{decode, encode};
 
 const MAGIC: [u8; 8] = *b"HOMEWIR1";
@@ -54,6 +55,8 @@ struct VersionNote {
     magic: [u8; 8],
     nonce: [u8; 16],
     version: String,
+    /// Filling in a question. In an answer, the network cards that wake the
+    /// desktop, six bytes each; every computer near it can see them anyway.
     pad: Vec<u8>,
 }
 
@@ -77,11 +80,13 @@ pub struct Offer {
     pub pairing: AtomicU16,
     /// Versions that laptops told about themselves.
     pub laptops: Mutex<HashMap<IpAddr, String>>,
+    /// Network cards that wake this computer, for laptops to remember.
+    pub macs: Mutex<Vec<Mac>>,
 }
 
 impl Offer {
     pub fn new(fingerprint: Fingerprint, name: String) -> Self {
-        Self { fingerprint, name, sharing: 0.into(), pairing: 0.into(), laptops: Mutex::default() }
+        Self { fingerprint, name, sharing: 0.into(), pairing: 0.into(), laptops: Mutex::default(), macs: Mutex::default() }
     }
 }
 
@@ -99,6 +104,7 @@ impl Responder {
             let mut tick = interval(Duration::from_secs(3));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut awake = std::time::SystemTime::now();
+            let mut ticks = 0u32;
             loop {
                 tokio::select! {
                     _ = tick.tick() => {
@@ -109,6 +115,10 @@ impl Responder {
                             have.clear();
                         }
                         awake = now;
+                        if ticks.is_multiple_of(10) {
+                            *offer.macs.lock() = own_macs();
+                        }
+                        ticks = ticks.wrapping_add(1);
                     }
                     Some(r) = open.join_next() => {
                         if let Ok(ip) = r {
@@ -182,7 +192,7 @@ async fn serve(s: UdpSocket, o: &Offer) {
                     }
                     l.insert(from.ip(), q.version);
                 }
-                let a = encode(&VersionNote { magic: MAGIC_VERSION, nonce: q.nonce, version: VERSION.into(), pad: vec![] });
+                let a = encode(&VersionNote { magic: MAGIC_VERSION, nonce: q.nonce, version: VERSION.into(), pad: o.macs.lock().concat() });
                 if a.len() <= n {
                     let _ = s.send_to(&a, from).await;
                 }
@@ -240,8 +250,16 @@ pub async fn ask(ip: IpAddr, port: u16, wait: Duration) -> Option<Found> {
     None
 }
 
-/// The version of the desktop at `ip`; `None` when it does not say.
-pub async fn ask_version(ip: IpAddr, port: u16, wait: Duration) -> Option<String> {
+/// What a desktop tells about itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct About {
+    pub version: String,
+    /// Empty for versions before 0.5.0.
+    pub macs: Vec<Mac>,
+}
+
+/// Asks the desktop at `ip` about itself; `None` when it does not say.
+pub async fn ask_about(ip: IpAddr, port: u16, wait: Duration) -> Option<About> {
     if !is_lan(ip) || !ip.is_ipv4() {
         return None;
     }
@@ -256,7 +274,8 @@ pub async fn ask_version(ip: IpAddr, port: u16, wait: Duration) -> Option<String
         if let Ok(Ok((n, from))) = timeout_at(next, s.recv_from(&mut b)).await {
             if let (true, Ok(a)) = (from.ip() == ip, decode::<VersionNote>(&b[..n])) {
                 if a.magic == MAGIC_VERSION && a.nonce == nonce && plausible_version(&a.version) {
-                    return Some(a.version);
+                    let macs = a.pad.as_chunks::<6>().0.iter().take(6).copied().collect();
+                    return Some(About { version: a.version, macs });
                 }
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -330,8 +349,10 @@ mod tests {
         let f = look(vec![Fingerprint([1; 32]), fp]).await;
         assert!(f.iter().any(|f| f.known == Some(1) && f.port == 47990 && f.pairing.is_none()), "{f:?}");
         assert!(look(vec![]).await.iter().all(|f| f.known.is_none()));
-        let v = || ask_version("127.0.0.1".parse().unwrap(), port, Duration::from_millis(400));
-        assert_eq!(v().await.as_deref(), Some(VERSION));
+        let v = || ask_about("127.0.0.1".parse().unwrap(), port, Duration::from_millis(400));
+        *offer.macs.lock() = vec![[2, 0, 0, 0, 0, 7], [2, 0, 0, 0, 0, 8]];
+        let about = v().await.unwrap();
+        assert_eq!((about.version.as_str(), about.macs.len(), about.macs[1][5]), (VERSION, 2, 8));
         assert_eq!(offer.laptops.lock().values().next().map(String::as_str), Some(VERSION));
         offer.sharing.store(0, Relaxed);
         assert_eq!(v().await, None, "silent while it offers nothing");

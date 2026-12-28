@@ -50,6 +50,11 @@ impl Sign {
         })
     }
 
+    /// What to press instead of Ctrl+Alt+Del.
+    pub fn ctrl_alt_del() -> Self {
+        Self::load(include_bytes!("../assets/ctrl-alt-del.png"))
+    }
+
     pub fn lock(which: Lock, on: bool) -> Self {
         Self::load(match (which, on) {
             (Lock::Caps, true) => include_bytes!("../assets/caps-on.png"),
@@ -106,6 +111,7 @@ mod tests {
                 }
             }
         }
+        assert!(Sign::ctrl_alt_del().width > 100);
         for l in [Lock::Caps, Lock::Num, Lock::Scroll] {
             assert_ne!(Sign::lock(l, true).rgba, Sign::lock(l, false).rgba);
         }

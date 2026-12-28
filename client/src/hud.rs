@@ -135,6 +135,16 @@ pub fn lines(s: &Sample, events: &Events) -> Vec<Line> {
     v
 }
 
+/// Frame rate, delay and kind of connection, small enough to keep on show.
+pub fn speed(s: &Sample) -> Line {
+    if !matches!(s.state.as_str(), "connected" | "silent") {
+        return (BAD, "no connection".into());
+    }
+    let fps = if s.decode_fps < 1.0 { "still".to_string() } else { format!("{:.0} fps", s.decode_fps) };
+    let link = if s.link_type == "Ethernet" { "cable" } else { &s.link_type };
+    (grade(s.rtt_ms, 20.0, 60.0), format!("{fps}  {:.0} ms  {link}", s.rtt_ms.max(1.0)))
+}
+
 /// A message for the middle of the window, when something needs saying.
 pub fn banner(state: &str, last: &str, status: DesktopStatus) -> Option<Vec<Line>> {
     match (state, status) {
@@ -173,6 +183,18 @@ pub fn blocked(why: &str) -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_is_short_and_clear() {
+        let mut s = Sample { state: "connected".into(), decode_fps: 59.7, rtt_ms: 8.2, link_type: "Wi-Fi".into(), ..Default::default() };
+        assert_eq!(speed(&s), (GOOD, "60 fps  8 ms  Wi-Fi".into()));
+        s.decode_fps = 0.0;
+        s.link_type = "Ethernet".into();
+        s.rtt_ms = 0.3;
+        assert_eq!(speed(&s).1, "still  1 ms  cable");
+        s.state = "reconnecting".into();
+        assert_eq!(speed(&s).0, BAD);
+    }
 
     #[test]
     fn draws_inside_any_window() {

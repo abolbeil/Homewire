@@ -10,12 +10,13 @@ use anyhow::{anyhow, Result};
 use homewire_proto::wire::{Button, CursorShape};
 use tokio::sync::mpsc::UnboundedSender;
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::PhysicalKey;
 use winit::window::{CursorGrabMode, CustomCursor, Fullscreen, Window, WindowId};
 
+use crate::capture::AutoMouse;
 use crate::hud::{self, Panel};
 use crate::keys::scancode;
 use crate::router::{Action, TASK_MANAGER};
@@ -31,6 +32,8 @@ use homewire_proto::wire::Locks;
 pub struct ViewOptions {
     pub fullscreen: bool,
     pub hud: bool,
+    pub speed: bool,
+    pub auto_mouse: bool,
     pub title: String,
     /// Windows shortcuts such as Alt+Tab go to the desktop.
     pub shortcuts: bool,
@@ -39,6 +42,8 @@ pub struct ViewOptions {
 /// The note about a window that ignores the laptop stays this long.
 const NOTE_TIME: Duration = Duration::from_secs(6);
 const SIGN_TIME: Duration = Duration::from_millis(2200);
+/// Longer, because there is more to read.
+const CTRL_ALT_DEL_TIME: Duration = Duration::from_millis(5000);
 
 type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
 
@@ -53,6 +58,10 @@ struct View {
     hud: bool,
     hud_panel: Panel,
     hud_drawn: Option<Instant>,
+    speed: bool,
+    speed_panel: Panel,
+    auto: AutoMouse,
+    auto_mouse: bool,
     banner: Option<Panel>,
     blocked: Option<String>,
     note: Instant,
@@ -90,6 +99,10 @@ pub fn run(s: Arc<Shared>, cmd: UnboundedSender<Command>, opt: ViewOptions) -> R
     let full = opt.fullscreen;
     let mut v = View {
         hud: opt.hud,
+        speed: opt.speed,
+        speed_panel: Panel::default(),
+        auto: AutoMouse::default(),
+        auto_mouse: opt.auto_mouse,
         grab_keys: opt.shortcuts,
         s,
         cmd,
@@ -146,6 +159,13 @@ impl View {
         let ctx = softbuffer::Context::new(w.clone()).map_err(|e| anyhow!("{e}"))?;
         self.surface = Some(Surface::new(&ctx, w.clone()).map_err(|e| anyhow!("{e}"))?);
         let sz = w.inner_size();
+        #[cfg(windows)]
+        {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(RawWindowHandle::Win32(h)) = w.window_handle().map(|h| h.as_raw()) {
+                crate::syskeys::WINDOW.store(h.hwnd.get(), Relaxed);
+            }
+        }
         self.window = Some(w);
         self.title();
         // Tell once how to get out again.
@@ -221,6 +241,10 @@ impl View {
         if self.hud {
             self.hud_panel.blend(&mut buf, wu, hu, 8, 8);
         }
+        if self.speed {
+            let p = &self.speed_panel;
+            p.blend(&mut buf, wu, hu, wu.saturating_sub(p.width + 8), 8);
+        }
         if let Some((s, _)) = &self.sign {
             if self.laptop {
                 sign::frame(&mut buf, wu, hu, 0xf2c230);
@@ -261,9 +285,14 @@ impl View {
         let had = self.banner.is_some();
         self.banner = b.map(|l| Panel::render(&l));
         let mut dirty = had || self.banner.is_some();
-        if self.hud && due {
+        if (self.hud || self.speed) && due {
             self.hud_drawn = Some(Instant::now());
-            self.hud_panel = Panel::render(&hud::lines(&sample, &self.s.events));
+            if self.hud {
+                self.hud_panel = Panel::render(&hud::lines(&sample, &self.s.events));
+            }
+            if self.speed {
+                self.speed_panel = Panel::render(&[hud::speed(&sample)]);
+            }
             dirty = true;
         }
         if dirty {
@@ -271,7 +300,36 @@ impl View {
         }
     }
 
+    /// Sends movement instead of places while a game has the mouse.
+    fn follow_game(&mut self) {
+        let (visible, x, y) = {
+            let c = self.s.cursor.lock();
+            (c.visible, c.x, c.y)
+        };
+        let edge = |v: u16| v == 0 || v == u16::MAX;
+        let may = self.auto_mouse && self.focused && !self.laptop && self.finger.is_none();
+        match self.auto.see(visible, edge(x) || edge(y), self.relative, may, Instant::now()) {
+            Some(true) => {
+                self.set_relative(true);
+                if !self.relative {
+                    self.auto.by_hand(false); // not possible; do not insist
+                }
+            }
+            Some(false) if self.relative => {
+                self.set_relative(false);
+                // Continue where the desktop's pointer is.
+                let (ax, ay, aw, ah) = self.area();
+                let at = |v: u16, o: u32, len: u32| f64::from(o) + f64::from(v) * f64::from(len) / 65535.0;
+                if let Some(w) = &self.window {
+                    let _ = w.set_cursor_position(PhysicalPosition::new(at(x, ax, aw), at(y, ay, ah)));
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn update_cursor(&mut self, el: &ActiveEventLoop) {
+        self.follow_game();
         let (version, shape, visible) = {
             let c = self.s.cursor.lock();
             (c.shape_version, c.shape.clone(), c.visible)
@@ -308,6 +366,10 @@ impl View {
         }
         w.set_cursor_visible(!on);
         self.relative = on;
+        if on {
+            // From now on movement counts, even for a click before the first one.
+            self.s.input.move_rel(0, 0);
+        }
         self.publish();
         self.s.events.push("input", if on { "mouse captured" } else { "mouse released" });
         self.redraw();
@@ -362,6 +424,11 @@ impl View {
         match a {
             Action::Switch => self.command(ViewCommand::Switch),
             Action::Overlay => self.command(ViewCommand::Overlay),
+            Action::Speed => self.command(ViewCommand::Speed(!self.speed)),
+            Action::CtrlAltDel => {
+                self.sign = Some((Sign::ctrl_alt_del(), Instant::now() + CTRL_ALT_DEL_TIME - SIGN_TIME));
+                self.redraw();
+            }
             Action::Fullscreen => self.command(ViewCommand::Fullscreen),
             Action::Mouse => self.command(ViewCommand::Mouse),
             Action::SystemKeys => self.command(ViewCommand::SystemKeys),
@@ -380,6 +447,7 @@ impl View {
         self.s.router.lock().set_desktop(desktop);
         if !desktop && self.relative {
             self.set_relative(false);
+            self.auto.lost_focus();
         }
         self.s.input.set_paused(!desktop);
         self.laptop = !desktop;
@@ -462,6 +530,19 @@ impl View {
                 self.update_text();
                 self.redraw();
             }
+            ViewCommand::Speed(on) => {
+                self.speed = on;
+                self.hud_drawn = None;
+                self.update_text();
+                self.redraw();
+            }
+            ViewCommand::AutoMouse(on) => {
+                self.auto_mouse = on;
+                if !on && self.auto.on {
+                    self.set_relative(false);
+                    self.auto.lost_focus();
+                }
+            }
             ViewCommand::Fullscreen => {
                 if let (false, false, Some(w)) = (self.focused, self.full, &self.window) {
                     w.focus_window();
@@ -489,6 +570,7 @@ impl View {
                     w.focus_window();
                 }
                 self.set_relative(!self.relative);
+                self.auto.by_hand(self.relative);
             }
             ViewCommand::SystemKeys => {
                 self.grab_keys = !self.grab_keys;
@@ -509,12 +591,13 @@ impl View {
             mouse_captured: self.relative,
             system_keys: self.grab_keys,
             laptop_control: self.laptop,
+            speed: self.speed,
         };
     }
 
     fn sync_syskeys(&self) {
         #[cfg(windows)]
-        crate::syskeys::ACTIVE.store(self.focused && !self.laptop && (self.grab_keys || self.full), Relaxed);
+        crate::syskeys::ACTIVE.store(!self.laptop && (self.grab_keys || self.full), Relaxed);
     }
 }
 
@@ -567,6 +650,13 @@ impl ApplicationHandler<Wake> for View {
                 next = Some(due);
             }
         }
+        if let Some(due) = self.auto.due().filter(|_| self.auto_mouse && self.focused && !self.laptop) {
+            if Instant::now() >= due {
+                self.follow_game();
+            } else {
+                next = Some(next.map_or(due, |n: Instant| n.min(due)));
+            }
+        }
         if let Some(t) = self.resized {
             let due = t + Duration::from_millis(200);
             if Instant::now() >= due {
@@ -612,6 +702,7 @@ impl ApplicationHandler<Wake> for View {
                     if self.relative {
                         self.set_relative(false);
                     }
+                    self.auto.lost_focus();
                 }
             }
             WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
@@ -666,7 +757,12 @@ impl ApplicationHandler<Wake> for View {
                 };
                 self.s.input.button(b, state == ElementState::Pressed);
             }
-            WindowEvent::Touch(t) if !self.laptop && !self.relative => {
+            WindowEvent::Touch(t) if !self.laptop && (!self.relative || self.auto.on) => {
+                if self.relative {
+                    // A finger points at places, even in a game.
+                    self.set_relative(false);
+                    self.auto.by_hand(false);
+                }
                 // One finger is the mouse.
                 if self.finger.is_some_and(|f| f != t.id) {
                     return;

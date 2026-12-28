@@ -1,6 +1,17 @@
 # Test report, 26 December 2026
 
-Everything below was measured on one Linux virtual machine with two CPU cores and no graphics card. The Windows programs ran under Wine 9. Version 0.1 also ran on the owner's real desktop and laptop, who reported it smooth; no numbers were taken there. Version 0.2 ran there too; its owner found that Task Manager ignored the laptop, which 0.3 addresses. **Version 0.3 has not run on real computers yet.**
+Everything below was measured on one Linux virtual machine with two CPU cores and no graphics card. The Windows programs ran under Wine 9. Version 0.1 also ran on the owner's real desktop and laptop, who reported it smooth; no numbers were taken there. Version 0.2 ran there too; its owner found that Task Manager ignored the laptop, which 0.3 addresses. Version 0.4 ran on them as well, over Wi-Fi with 8 ms delay. **Version 0.5 has not run on real computers yet.**
+
+## New in version 0.5
+
+| Checked | How |
+|---|---|
+| Mouse in games | A small Windows program that hides the pointer and puts it back to the middle, like a game. Moving 200 pixels right and back while pressing keys: before, the view flew off by thousands; now it moves 210 and returns to -5. Without Homewire it also moves 210 |
+| Windows key, Alt+Tab, Ctrl+Shift+Esc, Windows+E, Alt+F4 reach the desktop in full screen | Pressed in the Windows viewer under Wine, before and after the key capture renewed itself |
+| Light beside the desktop | Two network namespaces, the desktop app closed and opened again |
+| Wake while reconnecting | The same; the signal was received and the picture continued |
+
+**Not tested:** real games, a real Ctrl+Alt+Del screen, and key capture against the real Windows shell.
 
 ## New in version 0.3
 

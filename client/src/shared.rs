@@ -48,6 +48,10 @@ pub enum ViewCommand {
     /// Give keyboard and mouse to the other computer.
     Switch,
     TaskManager,
+    /// Show or hide the small line with frame rate and delay.
+    Speed(bool),
+    /// Capture the mouse whenever a game does.
+    AutoMouse(bool),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -58,6 +62,7 @@ pub struct ViewState {
     pub system_keys: bool,
     /// Keyboard and mouse stay on the laptop.
     pub laptop_control: bool,
+    pub speed: bool,
 }
 
 pub struct Picture {
@@ -118,9 +123,12 @@ impl InputQueue {
             return;
         }
         s.seq += 1;
+        // Clicks and scrolling belong to a place. Keys do not: repeating the
+        // place with them would pull the pointer back, which ruins games.
+        let placed = matches!(event, InputEvent::Button(..) | InputEvent::Wheel { .. });
         let _ = self.tx.send(InputMsg {
             seq: s.seq,
-            pointer: s.pointer,
+            pointer: s.pointer.filter(|_| placed),
             event,
         });
     }

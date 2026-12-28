@@ -18,6 +18,12 @@ for who, icon, title, bar in [("full", desk, "Controlling remote Windows", "#3FA
 <text x="112" y="77" font-family="Atkinson Hyperlegible Next" font-size="17" fill="#C3D1DB">{t}</text></svg>'''
         cairosvg.svg2png(bytestring=s.encode(), write_to=f"{here}/{who}-{h}.png", output_width=470, output_height=104)
 
+s = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 104"><rect x="1" y="1" width="558" height="102" rx="20" fill="#0F1C27" fill-opacity=".94" stroke="#3FA35D" stroke-width="2"/>
+<g transform="translate(26 20)" fill="#3FA35D">{desk}</g>
+<text x="112" y="50" font-family="Atkinson Hyperlegible Next" font-weight="700" font-size="25" fill="#fff">Ctrl+Alt+End opens Task Manager</text>
+<text x="112" y="77" font-family="Atkinson Hyperlegible Next" font-size="17" fill="#C3D1DB">On remote Windows. Ctrl+Alt+Del stays on this laptop.</text></svg>'''
+cairosvg.svg2png(bytestring=s.encode(), write_to=f"{here}/ctrl-alt-del.png", output_width=560, output_height=104)
+
 font = 'font-family="Atkinson Hyperlegible Next"'
 for name, glyph, title in [("caps", "A", "Caps Lock"), ("num", "1", "Num Lock"), ("lock", "&#8597;", "Scroll Lock")]:
     for on in (True, False):

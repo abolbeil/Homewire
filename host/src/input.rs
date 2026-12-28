@@ -91,7 +91,9 @@ impl Worker {
             }
             Cmd::Move(_, seq, p) => self.tracker.apply(seq, p, self.out.as_mut()),
             Cmd::Event(_, m) => {
-                if let Some(p) = m.pointer {
+                // Laptops before 0.5.0 repeat the last place with every key.
+                let placed = matches!(m.event, InputEvent::Button(..) | InputEvent::Wheel { .. });
+                if let Some(p) = m.pointer.filter(|p| placed || matches!(p, Pointer::Rel { .. })) {
                     self.tracker.apply(m.seq, p, self.out.as_mut());
                 }
                 match m.event {
@@ -234,6 +236,19 @@ mod tests {
                 Injected::Button(Button::Left, false)
             ]
         );
+    }
+
+    #[test]
+    fn keys_leave_the_pointer_alone() {
+        let r = RecordingInjector::default();
+        let s = InputSink::start(Box::new(r.clone()));
+        s.attach(1);
+        s.pointer(1, 1, Pointer::Abs { x: 9, y: 8 });
+        s.event(1, ev(2, Some(Pointer::Abs { x: 9, y: 8 }), InputEvent::Key(A, true)));
+        s.event(1, ev(3, Some(Pointer::Abs { x: 9, y: 8 }), InputEvent::Locks(Default::default())));
+        drop(s);
+        let moves = r.take().into_iter().filter(|i| matches!(i, Injected::Abs(..))).count();
+        assert_eq!(moves, 1);
     }
 
     #[test]

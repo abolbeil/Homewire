@@ -60,6 +60,7 @@ mod imp {
     pub fn run_elevated(_: &str) -> Result<bool> {
         Ok(false)
     }
+    pub fn may_come_forward(_: u32) {}
     pub fn elevated() -> bool {
         false
     }
@@ -305,6 +306,12 @@ mod imp {
         Ok(true)
     }
 
+    /// Windows lets only the program in front bring a window forward, unless
+    /// that program allows another one to.
+    pub fn may_come_forward(process: u32) {
+        // SAFETY: no preconditions.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(process) };
+    }
     pub fn elevated() -> bool {
         // SAFETY: no preconditions.
         unsafe { IsUserAnAdmin().as_bool() }

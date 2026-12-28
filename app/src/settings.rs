@@ -44,6 +44,10 @@ pub struct ClientSettings {
     pub appearance: Appearance,
     pub fullscreen: bool,
     pub overlay: bool,
+    /// The small line with frame rate and delay.
+    pub speed: bool,
+    /// Capture the mouse whenever a game does.
+    pub auto_mouse: bool,
     pub clipboard: bool,
     pub log: bool,
     /// Alt+Tab, the Windows key and similar go to the desktop.
@@ -60,6 +64,8 @@ impl Default for ClientSettings {
             appearance: Appearance::default(),
             fullscreen: false,
             overlay: false,
+            speed: false,
+            auto_mouse: true,
             clipboard: false,
             log: false,
             updates: true,
@@ -111,7 +117,7 @@ mod tests {
         // Files from before a setting existed get its default, not "off".
         fs::write(d.join("app.json"), "{\"overlay\":true}").unwrap();
         let l = load::<ClientSettings>(&d);
-        assert!(l.overlay && l.shortcuts);
+        assert!(l.overlay && l.shortcuts && l.auto_mouse);
         fs::remove_dir_all(d).unwrap();
     }
 }

@@ -171,11 +171,19 @@ export component Choice inherits Rectangle {
 export component Setting inherits Rectangle {
     in property <string> title;
     in property <string> detail;
+    // 0 none, 1 off, 2 on
+    in property <int> light;
     vertical-stretch: 0;
     VerticalLayout {
         HorizontalLayout {
             padding-top: 14px; padding-bottom: 14px;
             spacing: 24px;
+            if root.light > 0: VerticalLayout { alignment: center;
+                Rectangle { width: 22px; height: 22px; border-radius: 11px; background: root.light == 2 ? Theme.good.with-alpha(28%) : transparent;
+                    Rectangle { width: 12px; height: 12px; border-radius: 6px;
+                        background: root.light == 2 ? Theme.good : transparent; border-width: root.light == 2 ? 0 : 2px; border-color: Theme.soft; }
+                }
+            }
             VerticalLayout {
                 horizontal-stretch: 1;
                 alignment: center;

@@ -2,7 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { Txt, Soft, Title, Head, Icon, Btn, Look, Switch, Choice, Setting, Fact, Tab, ThemeButton, VersionTag, House, Wire, Link, Note, Digits, Sheet } from "parts.slint";
 
-export struct Desktop { name: string, id: string, address: string, when: string, wakes: bool }
+export struct Desktop { name: string, id: string, address: string, when: string, wakes: bool, online: int }
 export struct Nearby { version: string, name: string, address: string }
 
 component KeyRow inherits Rectangle {
@@ -62,6 +62,9 @@ export component ClientWindow inherits Window {
     // While waking: 0 nothing yet, 1 signal sent, 2 the desktop is on.
     in property <int> wake-stage;
     in property <string> wake-time;
+    // The desktop of the open picture: which, whether it can be woken, and
+    // whether that is being tried while the picture waits for it.
+    in property <string> current-id; in property <bool> current-wakes; in property <bool> wake-sent;
     in property <Link> desk-link; in property <Link> lap-link;
     // How this computer is on the network right now, connected or not.
     in property <Link> own-link;
@@ -87,6 +90,9 @@ export component ClientWindow inherits Window {
 
     in-out property <bool> start-fullscreen;
     in-out property <bool> start-overlay;
+    in-out property <bool> show-speed;
+    in-out property <bool> auto-mouse: true;
+    pure function presence(d: Desktop) -> string { return (d.online == 2 ? "Online. " : d.online == 1 ? "Offline. " : "") + d.when; }
     in-out property <bool> start-clipboard;
     in-out property <bool> keep-log;
 
@@ -135,11 +141,14 @@ export component ClientWindow inherits Window {
                                 text: state == "connected" ? root.link + "The picture is in its own window."
                                     : state == "waking" ? (root.wake-stage < 2 ? "This can take a minute. It connects by itself." : "Sign in at the desktop if Windows asks for it. Then it connects by itself.")
                                     : state == "connecting" ? (root.hint != "" ? root.hint : "Looking for it on your network.")
-                                    : state == "reconnecting" ? "The link was lost. Homewire keeps trying and continues where you were."
+                                    : state == "reconnecting" ? (root.wake-sent ? "Wake-up signal sent. This can take a minute; it continues by itself." : "The link was lost. Homewire keeps trying and continues where you were.")
                                     : state == "refused" ? root.hint
                                     : root.message != "" ? root.message
                                     : root.desktops.length == 0 ? "On the desktop, open Homewire and choose Pair a laptop. Then add it here." : "Your desktop must be on and sharing.";
                             }
+                        }
+                        if (state == "reconnecting" || state == "connecting") && root.current-wakes: VerticalLayout { alignment: center;
+                            Btn { big: true; icon: Icons.power; text: "Wake"; enabled: !root.wake-sent; clicked => { root.wake(root.current-id); } }
                         }
                         VerticalLayout { alignment: center;
                             if state != "idle": Btn { big: true; look: state == "connected" ? Look.danger : Look.plain; icon: Icons.x; text: state == "connected" ? "Disconnect" : "Cancel"; clicked => { root.disconnect(); } }
@@ -148,9 +157,9 @@ export component ClientWindow inherits Window {
                     }
                     if state == "idle" && root.desktops.length > 0: ScrollView { vertical-stretch: 1; VerticalLayout { alignment: start;
                         for d in root.desktops: Setting {
-                            title: d.name; detail: d.when;
+                            title: d.name; detail: root.presence(d); light: d.online;
                             HorizontalLayout { spacing: 10px;
-                                if d.wakes: Btn { big: true; icon: Icons.power; text: "Wake"; clicked => { root.wake(d.id); } }
+                                if d.wakes: Btn { big: true; icon: Icons.power; text: "Wake"; enabled: d.online != 2; clicked => { root.wake(d.id); } }
                                 Btn { big: true; look: Look.primary; icon: Icons.play; text: "Connect"; clicked => { root.connect(d.id); } }
                             }
                         }
@@ -223,7 +232,7 @@ export component ClientWindow inherits Window {
                 }
                 ScrollView { vertical-stretch: 1; VerticalLayout { alignment: start;
                     for d in root.desktops: Setting {
-                        title: d.name; detail: d.address == "" ? d.when : d.address + ". " + d.when;
+                        title: d.name; light: d.online; detail: d.address == "" ? root.presence(d) : d.address + ". " + root.presence(d);
                         Btn { icon: Icons.trash; text: "Remove"; clicked => { root.forget(d.id); } }
                     }
                 } }
@@ -246,8 +255,9 @@ export component ClientWindow inherits Window {
                     VerticalLayout { alignment: start; horizontal-stretch: 1;
                         KeyRow { key: "Q"; what: "Leave at once"; }
                         KeyRow { key: "F"; what: "Full screen on or off"; }
-                        KeyRow { key: "H"; what: "Show or hide the numbers"; }
-                        KeyRow { key: "M"; what: "Capture the mouse, for games and 3D programs"; }
+                        KeyRow { key: "H"; what: "Show or hide all numbers"; }
+                        KeyRow { key: "S"; what: "Show or hide frame rate and delay"; }
+                        KeyRow { key: "M"; what: "Capture the mouse by hand"; }
                         KeyRow { key: "N"; what: "Next screen of the desktop"; }
                     }
                     VerticalLayout { alignment: start; horizontal-stretch: 1;
@@ -278,7 +288,9 @@ export component ClientWindow inherits Window {
                     Setting { title: "Send Windows shortcuts to the remote Windows"; detail: "Alt+Tab, the Windows key, Ctrl+Shift+Esc and the rest. In full screen they always go there."; Switch { label: "Send Windows shortcuts to the remote Windows"; on: root.syskeys; toggled => { root.syskeys = !root.syskeys; root.settings-changed(); } } }
                     Setting { title: "Switch keyboard and mouse with"; detail: "Between remote Windows and this laptop. In full screen it also leaves and returns to full screen."; Choice { options: ["Ctrl+Alt+Enter", "Right Ctrl", "Scroll Lock"]; index: root.switch-key; picked(i) => { root.switch-key = i; root.settings-changed(); } } }
                     Setting { title: "Open in full screen"; detail: "Full screen gives the remote Windows full control of keyboard and mouse."; Switch { label: "Open in full screen"; on: root.start-fullscreen; toggled => { root.start-fullscreen = !root.start-fullscreen; root.settings-changed(); } } }
-                    Setting { title: "Show the numbers in the picture"; detail: "Delay, frame rate, link and more, in the corner of the picture."; Switch { label: "Show the numbers in the picture"; on: root.start-overlay; toggled => { root.start-overlay = !root.start-overlay; root.settings-changed(); } } }
+                    Setting { title: "Show speed in the picture"; detail: "Frame rate, network delay and Wi-Fi or cable, as one small line in the corner."; Switch { label: "Show speed in the picture"; on: root.show-speed; toggled => { root.show-speed = !root.show-speed; root.settings-changed(); } } }
+                    Setting { title: "Capture the mouse in games"; detail: "By itself, whenever a game hides the pointer. Without it, the view in games jumps to the edges."; Switch { label: "Capture the mouse in games"; on: root.auto-mouse; toggled => { root.auto-mouse = !root.auto-mouse; root.settings-changed(); } } }
+                    Setting { title: "Show all numbers in the picture"; detail: "Everything about link and quality, for finding out what is slow."; Switch { label: "Show all numbers in the picture"; on: root.start-overlay; toggled => { root.start-overlay = !root.start-overlay; root.settings-changed(); } } }
                     Setting { title: "Share the clipboard from the start"; detail: "The desktop has to allow it too."; Switch { label: "Share the clipboard from the start"; on: root.start-clipboard; toggled => { root.start-clipboard = !root.start-clipboard; root.settings-changed(); } } }
                     Setting { title: "Keep a log"; detail: "Writes one line a second, for finding out why a connection was bad."; HorizontalLayout { spacing: 12px; if root.keep-log: Btn { text: "Open folder"; clicked => { root.open-logs(); } } VerticalLayout { alignment: center; Switch { label: "Keep a log"; on: root.keep-log; toggled => { root.keep-log = !root.keep-log; root.settings-changed(); } } } } }
                     Setting { title: "Appearance"; Choice { options: ["Follow system", "Light", "Dark"]; index: Theme.choice; picked(i) => { Theme.choice = i; root.theme-changed(); } } }

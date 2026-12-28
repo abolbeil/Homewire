@@ -4,10 +4,10 @@
 //! itself and cannot be taken by any program.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use homewire_proto::wire::Scan;
 use parking_lot::Mutex;
@@ -16,19 +16,22 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS,
 };
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC_EX};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, KillTimer, SetTimer, PostThreadMessageW, SetWindowsHookExW,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, KillTimer, SetTimer, PostThreadMessageW, SetWindowsHookExW,
     UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_UP, MSG, WH_KEYBOARD_LL,
     WM_QUIT, WM_TIMER,
 };
 
-use crate::router::{lock_key, SwitchKey, SCROLL};
+use crate::router::{lock_key, Action, SwitchKey, SCROLL};
 use crate::shared::{Shared, Wake};
 
-/// True while the viewer window is focused and shortcuts go to the desktop.
+/// True while keys belong to the desktop whenever the viewer is in front.
 pub static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The viewer window. Asked at every key whether it is in front, because
+/// messages about gaining and losing the focus can be missed.
+pub static WINDOW: AtomicIsize = AtomicIsize::new(0);
 /// The state and the keys whose press was taken.
 static TARGET: Mutex<Option<(Arc<Shared>, HashSet<Scan>)>> = Mutex::new(None);
 
@@ -49,8 +52,11 @@ impl SystemKeys {
                 // SAFETY: plain Win32 message loop; the hook is removed on the
                 // thread that installed it before the thread ends.
                 unsafe {
+                    // Windows waits for the answer to every key, and gives up
+                    // on programs that are late.
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
                     let module = GetModuleHandleW(None).unwrap_or_default();
-                    let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), Some(module.into()), 0) {
+                    let mut hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), Some(module.into()), 0) {
                         Ok(h) => h,
                         Err(e) => {
                             events.push("input", format!("Windows shortcuts stay on this laptop: {e}"));
@@ -62,14 +68,28 @@ impl SystemKeys {
                     // of Windows' own. Keys let go of there are never reported.
                     let timer = SetTimer(None, 0, 150, None);
                     let mut away = false;
+                    let mut asked = false;
+                    let mut fresh = Instant::now();
                     let mut m = MSG::default();
                     while GetMessageW(&mut m, None, 0, 0).0 > 0 {
                         if m.message == WM_TIMER {
                             let now = elsewhere();
                             if now && !away {
-                                let_go();
+                                asked = let_go();
+                            } else if !now && away && asked {
+                                tell(Action::CtrlAltDel);
                             }
                             away = now;
+                            // Windows removes a hook that was late once too
+                            // often, without a word. A new one also comes
+                            // before those of programs started since.
+                            if fresh.elapsed() > Duration::from_secs(2) && nothing_held() {
+                                fresh = Instant::now();
+                                if let Ok(h) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), Some(module.into()), 0) {
+                                    let _ = UnhookWindowsHookEx(hook);
+                                    hook = h;
+                                }
+                            }
                         }
                         DispatchMessageW(&m);
                     }
@@ -120,13 +140,29 @@ fn elsewhere() -> bool {
     }
 }
 
-fn let_go() {
+fn nothing_held() -> bool {
+    TARGET.lock().as_ref().is_none_or(|(_, held)| held.is_empty())
+}
+
+fn tell(a: Action) {
+    if let Some((shared, _)) = TARGET.lock().as_ref() {
+        shared.wake(Wake::Key(a));
+    }
+}
+
+/// Forgets all keys. Answers whether Ctrl and Alt were among them.
+fn let_go() -> bool {
+    let mut asked = false;
     if let Some((shared, held)) = TARGET.lock().as_mut() {
         held.clear();
-        shared.router.lock().forget();
+        let mut r = shared.router.lock();
+        asked = r.ctrl_alt();
+        r.forget();
+        drop(r);
         shared.input.release_all();
         shared.events.push("input", "Windows took the keyboard for a moment; all keys released");
     }
+    asked
 }
 
 unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -158,7 +194,9 @@ fn take(k: &KBDLLHOOKSTRUCT) -> bool {
         return false;
     };
     let up = k.flags.contains(LLKHF_UP);
-    let active = ACTIVE.load(Relaxed);
+    // SAFETY: no preconditions.
+    let front = unsafe { GetForegroundWindow() }.0 as isize;
+    let active = ACTIVE.load(Relaxed) && front == WINDOW.load(Relaxed);
     // AltGr arrives with an invented left Ctrl, which the desktop's own
     // keyboard layout will invent again.
     if k.scanCode >= 0x200 {

@@ -36,6 +36,10 @@ pub enum Action {
     Tier(Option<u8>),
     TaskManager,
     ShowDesktop,
+    /// The small line with frame rate and delay.
+    Speed,
+    /// The user pressed Ctrl+Alt+Del, which only this laptop can answer.
+    CtrlAltDel,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -107,6 +111,11 @@ impl Router {
         self.lone = None;
     }
 
+    pub fn ctrl_alt(&self) -> bool {
+        let held = |a: Scan, b: Scan| self.down.contains(&a) || self.down.contains(&b);
+        held(L_CTRL, R_CTRL) && held(k(0x38), e(0x38))
+    }
+
     pub fn key(&mut self, s: Scan, pressed: bool, now: Instant) -> Verdict {
         let mut v = Verdict { forward: self.desktop, action: None };
         if pressed {
@@ -144,7 +153,7 @@ impl Router {
 
     fn shortcut(&self, s: Scan) -> Option<Action> {
         let held = |a: Scan, b: Scan| self.down.contains(&a) || self.down.contains(&b);
-        if !(held(L_CTRL, R_CTRL) && held(k(0x38), e(0x38))) {
+        if !self.ctrl_alt() {
             return None;
         }
         if s == ENTER && self.switch == SwitchKey::Chord {
@@ -164,6 +173,7 @@ impl Router {
             0x10 => Action::Quit,
             0x21 => Action::Fullscreen,
             0x23 => Action::Overlay,
+            0x1f => Action::Speed,
             0x32 => Action::Mouse,
             0x2e => Action::Clipboard,
             0x31 => Action::NextMonitor,
