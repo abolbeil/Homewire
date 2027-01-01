@@ -78,7 +78,9 @@ From then on the laptop shows **Wake** beside the desktop, also while it says **
 2. **The desktop is on.** Windows there answers. If its firewall stays silent, this step is skipped.
 3. **Homewire answers there.** Now it surely worked, and the laptop connects by itself.
 
-Waking from **sleep** is the easiest: Homewire is still running. After a full **shutdown**, someone must sign in at the desktop before Homewire starts. If Windows asks for a password after sleep, that must be typed at the desktop too.
+Waking from **sleep** is the easiest: Homewire is still running. After a full **shutdown**, someone must sign in at the desktop before Homewire starts. 
+
+**Windows shows its sign-in page after sleep?** The laptop cannot show that page, so waking stops there, even for an account without a password. On the desktop, open **Check** and choose **Stop asking** beside "Windows asks you to sign in after sleep". The desktop then opens directly, and anyone in the room can use it after it wakes. **Ask again** brings the page back. It still appears when you locked the desktop yourself (`Windows+L`), so use **Start > Power > Sleep**.
 
 ## If Windows blocks the program
 

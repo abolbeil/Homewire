@@ -150,10 +150,10 @@ pub fn banner(state: &str, last: &str, status: DesktopStatus) -> Option<Vec<Line
     match (state, status) {
         ("connected" | "silent", DesktopStatus::Normal) => None,
         ("connected" | "silent", DesktopStatus::SecureDesktop) => Some(vec![
-            (WARN, "The host shows a protected screen".into()),
-            (WHITE, "(UAC prompt, lock screen or Ctrl+Alt+Del).".into()),
-            (WHITE, "Windows hides it from capture; it must be".into()),
-            (WHITE, "answered at the host.".into()),
+            (WARN, "Windows shows a sign-in or administrator page.".into()),
+            (WHITE, "Please answer it at the desktop itself.".into()),
+            (WHITE, "To skip signing in after sleep: on the desktop".into()),
+            (WHITE, "open Homewire, Check, and choose Stop asking.".into()),
         ]),
         ("connected" | "silent", DesktopStatus::CaptureLost) => {
             Some(vec![(WARN, "The host cannot read its screen; retrying".into())])

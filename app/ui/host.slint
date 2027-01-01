@@ -189,7 +189,7 @@ export component HostWindow inherits Window {
                                 Txt { text: c.title; font-weight: 600; }
                                 Soft { text: c.detail; font-size: 14px; }
                             }
-                            if c.action != "": VerticalLayout { alignment: center; Btn { look: Look.primary; text: c.action; clicked => { root.fix(i); } } }
+                            if c.action != "": VerticalLayout { alignment: center; Btn { look: c.state == 1 ? Look.plain : Look.primary; text: c.action; clicked => { root.fix(i); } } }
                         }
                         Rectangle { height: 1px; background: Theme.line; }
                     } }

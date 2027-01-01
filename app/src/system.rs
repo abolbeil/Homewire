@@ -28,6 +28,8 @@ pub fn helper(args: &[String]) -> Option<i32> {
         Some("--setup-firewall") => imp::write_firewall_rule(),
         Some("--trust-networks") => imp::make_networks_private(),
         Some("--setup-wake") => imp::setup_wake(),
+        Some("--no-sign-in") => imp::write_sign_in(false),
+        Some("--sign-in") => imp::write_sign_in(true),
         Some("--full-control") => imp::install_full_control(args.get(1).map_or("", String::as_str)),
         Some("--no-full-control") => imp::remove_full_control(),
         _ => return None,
@@ -44,6 +46,15 @@ mod imp {
     }
     pub fn setup_wake() -> Result<()> {
         Ok(())
+    }
+    pub fn sign_in_after_sleep() -> Option<bool> {
+        None
+    }
+    pub fn write_sign_in(_: bool) -> Result<()> {
+        Ok(())
+    }
+    pub fn ask_sign_in(_: bool) -> Result<bool> {
+        Ok(false)
     }
     pub fn firewall_ok() -> bool {
         true
@@ -109,16 +120,20 @@ mod imp {
     use std::process::Command;
 
     use anyhow::{bail, ensure, Context};
-    use windows::core::{w, HSTRING, PCWSTR, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_SUCCESS, HANDLE};
+    use windows::core::{w, GUID, HSTRING, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, LocalFree, ERROR_CANCELLED, ERROR_SUCCESS, HANDLE, HLOCAL};
     use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
     use windows::Win32::Networking::NetworkListManager::{
         INetwork, INetworkListManager, NetworkListManager, NLM_ENUM_NETWORK_CONNECTED,
         NLM_NETWORK_CATEGORY_PRIVATE, NLM_NETWORK_CATEGORY_PUBLIC,
     };
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
+    use windows::Win32::System::Power::{
+        GetPwrCapabilities, PowerGetActiveScheme, PowerReadACValueIndex, SYSTEM_POWER_CAPABILITIES,
+    };
     use windows::Win32::System::Registry::{
-        RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
+        RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RRF_RT_REG_DWORD,
+        RRF_RT_REG_SZ,
     };
     use windows::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
@@ -224,6 +239,83 @@ mod imp {
         ))?;
         ensure!(ok, "the network card did not accept the setting: {}", text.trim());
         Ok(())
+    }
+
+    // "Require sign-in after sleep" lives in two places: the power plan, and,
+    // for computers with Modern Standby, a delay in the user's own settings.
+    const NO_SUBGROUP: GUID = GUID::from_u128(0xfea3413e_7e05_4911_9a71_700331f1c294);
+    const CONSOLE_LOCK: GUID = GUID::from_u128(0x0e796bdb_100d_47d6_a2d5_f7d2daa51f51);
+    const DESKTOP_KEY: PCWSTR = w!("Control Panel\\Desktop");
+    const LOCK_DELAY: PCWSTR = w!("DelayLockInterval");
+    const NEVER: u32 = u32::MAX;
+
+    fn modern_standby() -> bool {
+        let mut c = SYSTEM_POWER_CAPABILITIES::default();
+        // SAFETY: `c` is live.
+        unsafe { GetPwrCapabilities(&mut c) && c.AoAc }
+    }
+
+    /// What the power plan in use says.
+    pub(super) fn plan_asks() -> Option<bool> {
+        let mut plan = std::ptr::null_mut();
+        let mut lock = 0u32;
+        // SAFETY: the plan is freed once, as documented; the rest is live.
+        let r = unsafe {
+            PowerGetActiveScheme(None, &mut plan).ok().ok()?;
+            let r = PowerReadACValueIndex(None, Some(plan), Some(&NO_SUBGROUP), Some(&CONSOLE_LOCK), &mut lock);
+            let _ = LocalFree(Some(HLOCAL(plan.cast())));
+            r
+        };
+        (r == ERROR_SUCCESS).then_some(lock != 0)
+    }
+
+    /// Whether Windows shows its sign-in page after sleep. `None` when it
+    /// does not say.
+    pub fn sign_in_after_sleep() -> Option<bool> {
+        let asks = plan_asks()?;
+        if asks || !modern_standby() {
+            return Some(asks);
+        }
+        let (mut delay, mut n) = (0u32, 4u32);
+        // SAFETY: `n` is the size of `delay`.
+        let r = unsafe {
+            let to = std::ptr::from_mut(&mut delay).cast();
+            RegGetValueW(HKEY_CURRENT_USER, DESKTOP_KEY, LOCK_DELAY, RRF_RT_REG_DWORD, None, Some(to), Some(&mut n))
+        };
+        Some(r != ERROR_SUCCESS || delay != NEVER)
+    }
+
+    /// The part that needs administrator rights.
+    pub fn write_sign_in(ask: bool) -> Result<()> {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        let run = |args: &[&str]| -> Result<()> {
+            let o = Command::new(format!("{root}\\System32\\powercfg.exe")).args(args).creation_flags(NO_WINDOW).output()?;
+            ensure!(o.status.success(), "powercfg refused {}", args[0]);
+            Ok(())
+        };
+        let v = if ask { "1" } else { "0" };
+        for how in ["/SETACVALUEINDEX", "/SETDCVALUEINDEX"] {
+            run(&[how, "SCHEME_CURRENT", "SUB_NONE", "CONSOLELOCK", v])?;
+        }
+        run(&["/SETACTIVE", "SCHEME_CURRENT"])
+    }
+
+    /// Switches the sign-in page after sleep on or off. `false` when the user
+    /// declined.
+    pub fn ask_sign_in(ask: bool) -> Result<bool> {
+        if !run_elevated(if ask { "--sign-in" } else { "--no-sign-in" })? {
+            return Ok(false);
+        }
+        // Written here and not by the helper, which may run as another user.
+        let delay = if ask { 0 } else { NEVER };
+        // SAFETY: `delay` is live and four bytes long.
+        unsafe {
+            RegSetKeyValueW(HKEY_CURRENT_USER, DESKTOP_KEY, LOCK_DELAY, REG_DWORD.0, Some(std::ptr::from_ref(&delay).cast()), 4)
+                .ok()
+                .context("cannot change the sign-in setting")?;
+        }
+        ensure!(sign_in_after_sleep() != Some(!ask), "another rule on this computer decides about the sign-in page");
+        Ok(true)
     }
 
     fn connected() -> Result<Vec<INetwork>> {
@@ -517,5 +609,28 @@ mod imp {
 
     pub fn open_folder(p: &std::path::Path) {
         let _ = Command::new("explorer.exe").arg(p).spawn();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::{imp::plan_asks, *};
+
+    /// Changes this computer's settings, so only on GitHub's throwaway
+    /// Windows, where programs already have administrator rights.
+    #[test]
+    fn sign_in_page_goes_and_comes_back() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() {
+            return;
+        }
+        let before = sign_in_after_sleep();
+        println!("sign-in after sleep: {before:?}");
+        assert!(before.is_some(), "Windows did not say whether it asks");
+        for ask in [false, true, false] {
+            write_sign_in(ask).unwrap();
+            let lock = plan_asks().unwrap();
+            println!("asked for {ask}, Windows says {lock}");
+            assert_eq!(lock, ask);
+        }
     }
 }

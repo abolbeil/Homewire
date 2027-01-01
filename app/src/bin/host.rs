@@ -370,10 +370,12 @@ fn connect(ui: &HostWindow, app: &Arc<App>) {
         let (w, a) = (ui.as_weak(), app.clone());
         ui.on_fix(move |i| {
             let action = a.checks.lock().get(i as usize).map(|c| c.action.to_string());
-            let arg = match action.as_deref() {
-                Some("Allow") => "--setup-firewall",
-                Some("Make private") => "--trust-networks",
-                Some("Set up") => "--setup-wake",
+            let chore: fn() -> anyhow::Result<bool> = match action.as_deref() {
+                Some("Allow") => || system::run_elevated("--setup-firewall"),
+                Some("Make private") => || system::run_elevated("--trust-networks"),
+                Some("Set up") => || system::run_elevated("--setup-wake"),
+                Some(STOP_ASKING) => || system::ask_sign_in(false),
+                Some(ASK_AGAIN) => || system::ask_sign_in(true),
                 Some("Turn on") => {
                     if let Some(ui) = w.upgrade() {
                         ui.set_check_note("".into());
@@ -388,7 +390,7 @@ fn connect(ui: &HostWindow, app: &Arc<App>) {
             }
             let (w, a) = (w.clone(), a.clone());
             std::thread::spawn(move || {
-                let done = system::run_elevated(arg);
+                let done = chore();
                 quick_checks(&a, w.clone());
                 if let Err(e) = done {
                     let _ = w.upgrade_in_event_loop(move |ui| ui.set_check_note(format!("That did not work: {e:#}.").into()));
@@ -539,6 +541,9 @@ fn check(title: &str, detail: impl Into<slint::SharedString>, state: i32, action
     Check { title: title.into(), detail: detail.into(), state, action: action.into() }
 }
 
+const STOP_ASKING: &str = "Stop asking";
+const ASK_AGAIN: &str = "Ask again";
+
 fn network_checks() -> Vec<Check> {
     let mut v = Vec::new();
     let list = lan_interfaces(loopback());
@@ -572,6 +577,21 @@ fn network_checks() -> Vec<Check> {
                     "Set up",
                 )
             });
+        }
+        match system::sign_in_after_sleep() {
+            Some(true) => v.push(check(
+                "Windows asks you to sign in after sleep",
+                "The laptop cannot show that page, so after waking somebody has to go to the desktop. Stop asking opens the desktop directly. Anyone in the room can then use it after it wakes.",
+                0,
+                STOP_ASKING,
+            )),
+            Some(false) => v.push(check(
+                "No sign-in page after sleep",
+                "After waking, your laptop is back by itself. Windows still asks when you locked the desktop yourself or shut it down, so choose Sleep.",
+                1,
+                ASK_AGAIN,
+            )),
+            None => {}
         }
         v.push(if system::elevated() && !system::full_control() {
             check(
